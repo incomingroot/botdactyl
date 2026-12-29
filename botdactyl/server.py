@@ -1,0 +1,841 @@
+#!/usr/bin/env python3
+"""BotDactyl — lightweight Pterodactyl-style VPS & Python Bot Panel (HTTP/SSE)."""
+
+from __future__ import annotations
+
+import collections
+import hmac
+import json
+import os
+import platform
+import re
+import secrets
+import signal
+import socket
+import subprocess
+import threading
+import time
+from http import HTTPStatus
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlparse
+
+from instance_manager import InstanceManager, MAX_UPLOAD_BYTES
+from panel_db import DATA_DIR, PanelDB, RateLimiter, SESSION_TTL_SECONDS
+
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+LISTEN_HOST = os.environ.get("BOTDACTYL_HOST", "127.0.0.1")
+LISTEN_PORT = int(os.environ.get("BOTDACTYL_PORT", "8080"))
+PUBLIC_DOMAIN = os.environ.get("BOTDACTYL_DOMAIN", "localhost")
+PUBLIC_IP_HINT = os.environ.get("BOTDACTYL_IP", "127.0.0.1")
+SAMPLE_INTERVAL = 2.0
+HISTORY_MAXLEN = 120
+MAX_SSE_CLIENTS = 20
+MAX_JSON_BYTES = 1024 * 1024
+SESSION_COOKIE_NAME = "bd_session"
+
+STATIC_FILES: dict[str, tuple[str, str]] = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/instances.js": ("instances.js", "application/javascript; charset=utf-8"),
+    "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+}
+
+SERVICE_ALLOWLIST: list[tuple[str, str]] = [
+    ("caddy", "Веб-сервер / HTTPS"),
+    ("botdactyl", "Панель BotDactyl"),
+    ("ssh", "SSH-доступ"),
+    ("ufw", "Межсетевой экран"),
+    ("systemd-resolved", "DNS-резолвер"),
+    ("systemd-journald", "Журнал системы"),
+    ("cron", "Планировщик"),
+]
+
+KNOWN_PORTS: dict[tuple[str, int], str] = {
+    ("tcp", 22): "SSH",
+    ("udp", 53): "DNS",
+    ("tcp", 53): "DNS",
+    ("tcp", 80): "HTTP (Caddy)",
+    ("tcp", 443): "HTTPS (Caddy)",
+    ("udp", 443): "HTTP/3 QUIC",
+    ("tcp", 2019): "Caddy Admin",
+    ("tcp", LISTEN_PORT): "BotDactyl API",
+}
+
+VIRTUAL_DISK_PREFIXES = ("loop", "ram", "sr", "fd", "dm-", "zram")
+EXCLUDED_FSTYPES = {
+    "tmpfs", "devtmpfs", "squashfs", "overlay", "proc", "sysfs", "cgroup2",
+    "debugfs", "tracefs", "securityfs", "fusectl", "configfs", "pstore",
+    "devpts", "mqueue", "hugetlbfs", "autofs", "efivarfs",
+}
+PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
+CLK_TCK = os.sysconf("SC_CLK_TCK")
+
+
+def read_text(path: str, default: str = "") -> str:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return default
+
+
+def parse_os_release() -> dict[str, str]:
+    data: dict[str, str] = {}
+    for line in read_text("/etc/os-release").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            data[k.strip()] = v.strip().strip('"')
+    return data
+
+
+def detect_virtualization() -> str:
+    try:
+        return subprocess.check_output(["systemd-detect-virt"], stderr=subprocess.DEVNULL, text=True, timeout=2).strip() or "bare-metal"
+    except Exception:
+        return "unknown"
+
+
+def parse_cpu_meta() -> dict[str, Any]:
+    model, cache = "Unknown CPU", ""
+    for line in read_text("/proc/cpuinfo").splitlines():
+        if ":" not in line:
+            continue
+        k, v = [p.strip() for p in line.split(":", 1)]
+        if k == "model name" and model == "Unknown CPU":
+            model = v
+        elif k == "cache size" and not cache:
+            cache = v
+    try:
+        for line in subprocess.check_output(["lscpu"], stderr=subprocess.DEVNULL, text=True, timeout=2).splitlines():
+            if line.startswith("L3 cache:"):
+                cache = line.split(":", 1)[1].strip()
+                break
+    except Exception:
+        pass
+    return {"model": model, "cores": os.cpu_count() or 1, "cache": cache or "—"}
+
+
+def detect_primary_iface() -> str:
+    for line in read_text("/proc/net/route").splitlines()[1:]:
+        p = line.split()
+        if len(p) >= 3 and p[1] == "00000000":
+            return p[0]
+    nd = Path("/sys/class/net")
+    if nd.is_dir():
+        for e in sorted(nd.iterdir()):
+            if e.name != "lo":
+                return e.name
+    return "lo"
+
+
+def get_iface_ipv4(iface: str) -> str:
+    try:
+        out = subprocess.check_output(["ip", "-j", "-4", "addr", "show", "dev", iface], stderr=subprocess.DEVNULL, text=True, timeout=2)
+        for item in json.loads(out):
+            for addr in item.get("addr_info", []):
+                if addr.get("family") == "inet" and addr.get("local"):
+                    return str(addr["local"])
+    except Exception:
+        pass
+    return PUBLIC_IP_HINT
+
+
+def read_cpu_times() -> dict[str, int]:
+    for line in read_text("/proc/stat").splitlines():
+        if line.startswith("cpu "):
+            p = [int(x) for x in line.split()[1:]]
+            while len(p) < 8:
+                p.append(0)
+            return {"user": p[0], "nice": p[1], "system": p[2], "idle": p[3], "iowait": p[4], "irq": p[5], "softirq": p[6], "steal": p[7], "total": sum(p[:8])}
+    return {k: 0 for k in ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal", "total")}
+
+
+def read_meminfo() -> dict[str, Any]:
+    raw: dict[str, int] = {}
+    for line in read_text("/proc/meminfo").splitlines():
+        if ":" in line:
+            k, rest = line.split(":", 1)
+            vp = rest.strip().split()
+            if vp:
+                try:
+                    raw[k.strip()] = int(vp[0]) * 1024
+                except ValueError:
+                    pass
+    total = raw.get("MemTotal", 0)
+    avail = raw.get("MemAvailable", raw.get("MemFree", 0))
+    cached = max(0, raw.get("Cached", 0) + raw.get("SReclaimable", 0) - raw.get("Shmem", 0))
+    used = max(0, total - avail)
+    st = raw.get("SwapTotal", 0)
+    su = max(0, st - raw.get("SwapFree", 0))
+    return {
+        "total": total, "used": used, "available": avail, "buffers": raw.get("Buffers", 0), "cached": cached,
+        "percent": round((used / total) * 100.0, 1) if total > 0 else 0.0,
+        "swap_total": st, "swap_used": su, "swap_percent": round((su / st) * 100.0, 1) if st > 0 else 0.0,
+    }
+
+
+def is_whole_disk(name: str) -> bool:
+    if name.startswith(VIRTUAL_DISK_PREFIXES):
+        return False
+    if name.startswith("nvme"):
+        return bool(re.fullmatch(r"nvme\d+n\d+", name))
+    return not name[-1].isdigit()
+
+
+def read_diskstats_totals() -> dict[str, int]:
+    rs = ws = 0
+    for line in read_text("/proc/diskstats").splitlines():
+        p = line.split()
+        if len(p) >= 14 and is_whole_disk(p[2]):
+            rs += int(p[5]); ws += int(p[9])
+    return {"read_bytes": rs * 512, "write_bytes": ws * 512}
+
+
+def read_mounts() -> list[dict[str, Any]]:
+    mounts: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for line in read_text("/proc/mounts").splitlines():
+        p = line.split()
+        if len(p) < 3:
+            continue
+        dev, mnt, fstype = p[0], p[1], p[2]
+        if fstype in EXCLUDED_FSTYPES or not dev.startswith("/dev/") or mnt.startswith(("/snap/", "/boot/efi")) or dev in seen:
+            continue
+        try:
+            st = os.statvfs(mnt)
+        except OSError:
+            continue
+        total = st.f_blocks * st.f_frsize
+        if total == 0:
+            continue
+        seen.add(dev)
+        used = max(0, total - st.f_bfree * st.f_frsize)
+        avail = st.f_bavail * st.f_frsize
+        mounts.append({
+            "device": dev, "mount": mnt, "fstype": fstype,
+            "total": total, "used": used, "available": avail,
+            "percent": round((used / (used + avail)) * 100.0, 1) if (used + avail) > 0 else 0.0,
+            "inodes_total": st.f_files, "inodes_used": max(0, st.f_files - st.f_ffree),
+        })
+    mounts.sort(key=lambda m: (0 if m["mount"] == "/" else 1, m["mount"]))
+    return mounts
+
+
+def read_net_dev(iface: str) -> dict[str, int]:
+    for line in read_text("/proc/net/dev").splitlines()[2:]:
+        if ":" not in line:
+            continue
+        name, rest = line.split(":", 1)
+        if name.strip() == iface:
+            p = [int(x) for x in rest.split()]
+            if len(p) >= 16:
+                return {"rx_bytes": p[0], "rx_packets": p[1], "rx_errors": p[2], "rx_dropped": p[3], "tx_bytes": p[8], "tx_packets": p[9], "tx_errors": p[10], "tx_dropped": p[11]}
+    return {k: 0 for k in ("rx_bytes", "rx_packets", "rx_errors", "rx_dropped", "tx_bytes", "tx_packets", "tx_errors", "tx_dropped")}
+
+
+def read_ports() -> list[dict[str, Any]]:
+    tables = [("tcp", "/proc/net/tcp", False, "0A"), ("tcp", "/proc/net/tcp6", True, "0A"), ("udp", "/proc/net/udp", False, "07"), ("udp", "/proc/net/udp6", True, "07")]
+    seen: set[tuple[str, int, str]] = set()
+    out: list[dict[str, Any]] = []
+    for proto, path, is_v6, target in tables:
+        for line in read_text(path).splitlines()[1:]:
+            p = line.split()
+            if len(p) < 4 or p[3] != target or ":" not in p[1]:
+                continue
+            ip_hex, port_hex = p[1].split(":", 1)
+            try:
+                port = int(port_hex, 16)
+                if not is_v6:
+                    ip = ".".join(str(int(ip_hex[i : i + 2], 16)) for i in (6, 4, 2, 0))
+                    is_local = ip.startswith("127.")
+                else:
+                    raw = bytes.fromhex(ip_hex)
+                    ip = socket.inet_ntop(socket.AF_INET6, b"".join(raw[i : i + 4][::-1] for i in range(0, 16, 4)))
+                    is_local = ip == "::1" or ip.startswith("::ffff:127.")
+            except (ValueError, OSError):
+                continue
+            scope = "local" if is_local else "public"
+            if (proto, port, scope) in seen:
+                continue
+            seen.add((proto, port, scope))
+            out.append({"proto": proto.upper(), "port": port, "scope": scope, "address": ip, "service": KNOWN_PORTS.get((proto, port), "—")})
+    out.sort(key=lambda x: (0 if x["scope"] == "public" else 1, x["port"], x["proto"]))
+    return out
+
+
+def read_services() -> tuple[list[dict[str, Any]], int]:
+    units = [f"{n}.service" for n, _ in SERVICE_ALLOWLIST]
+    roles = {f"{n}.service": r for n, r in SERVICE_ALLOWLIST}
+    services: list[dict[str, Any]] = []
+    now_m = time.monotonic()
+    try:
+        out = subprocess.check_output(["systemctl", "show", *units, "--property=Id,ActiveState,LoadState,MainPID,MemoryCurrent,ActiveEnterTimestampMonotonic"], stderr=subprocess.DEVNULL, text=True, timeout=4)
+        for blk in [b.strip() for b in out.strip().split("\n\n") if b.strip()]:
+            kv = dict(ln.split("=", 1) for ln in blk.splitlines() if "=" in ln)
+            uid = kv.get("Id", "")
+            mr, er = kv.get("MemoryCurrent", ""), kv.get("ActiveEnterTimestampMonotonic", "0")
+            services.append({
+                "name": uid[:-8] if uid.endswith(".service") else uid,
+                "role": roles.get(uid, ""),
+                "active_state": kv.get("ActiveState", "unknown"),
+                "load_state": kv.get("LoadState", ""),
+                "pid": int(kv["MainPID"]) if kv.get("MainPID", "0").isdigit() else 0,
+                "memory_bytes": int(mr) if mr.isdigit() and int(mr) < (1 << 60) else None,
+                "uptime_seconds": round(max(0.0, now_m - int(er) / 1_000_000.0), 0) if kv.get("ActiveState") == "active" and er.isdigit() and int(er) > 0 else None,
+            })
+    except Exception:
+        services = [{"name": n, "role": r, "active_state": "unknown", "load_state": "", "pid": 0, "memory_bytes": None, "uptime_seconds": None} for n, r in SERVICE_ALLOWLIST]
+    failed = 0
+    try:
+        failed = sum(1 for ln in subprocess.check_output(["systemctl", "list-units", "--state=failed", "--no-legend", "--plain"], stderr=subprocess.DEVNULL, text=True, timeout=3).splitlines() if ln.strip())
+    except Exception:
+        pass
+    return services, failed
+
+
+def read_procs(prev_ticks: dict[tuple[int, int], int], dt: float, total_mem: int) -> tuple[dict[tuple[int, int], int], list[dict[str, Any]], dict[str, int]]:
+    nt: dict[tuple[int, int], int] = {}
+    procs: list[dict[str, Any]] = []
+    counts = {"total": 0, "running": 0, "zombie": 0}
+    for e in Path("/proc").iterdir():
+        if not e.name.isdigit():
+            continue
+        pid = int(e.name)
+        s = read_text(f"/proc/{pid}/stat")
+        lpar, rpar = s.find("("), s.rfind(")")
+        if lpar == -1 or rpar <= lpar:
+            continue
+        rest = s[rpar + 2 :].split()
+        if len(rest) < 22:
+            continue
+        try:
+            ticks = int(rest[11]) + int(rest[12])
+            key = (pid, int(rest[19]))
+            rss = max(0, int(rest[21])) * PAGE_SIZE
+        except ValueError:
+            continue
+        counts["total"] += 1
+        if rest[0] == "R":
+            counts["running"] += 1
+        elif rest[0] == "Z":
+            counts["zombie"] += 1
+        nt[key] = ticks
+        cpu = (max(0, ticks - prev_ticks[key]) / (CLK_TCK * dt)) * 100.0 if (dt > 0 and key in prev_ticks) else 0.0
+        procs.append({"pid": pid, "name": s[lpar + 1 : rpar], "state": rest[0], "cpu_percent": round(cpu, 1), "mem_bytes": rss, "mem_percent": round((rss / total_mem) * 100.0, 1) if total_mem > 0 else 0.0})
+    return nt, procs, counts
+
+
+class MetricsCollector:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._ver = 0
+        os_rel, cpu_m = parse_os_release(), parse_cpu_meta()
+        self._iface = detect_primary_iface()
+        self._static = {
+            "hostname": socket.gethostname(), "domain": PUBLIC_DOMAIN,
+            "os": os_rel.get("PRETTY_NAME", platform.platform()),
+            "kernel": f"{platform.system()} {platform.release()}",
+            "arch": platform.machine(), "virtualization": detect_virtualization(),
+            "cpu_model": cpu_m["model"], "cpu_cores": cpu_m["cores"], "cpu_cache": cpu_m["cache"],
+            "primary_iface": self._iface, "ipv4": get_iface_ipv4(self._iface),
+            "sample_interval_sec": SAMPLE_INTERVAL,
+        }
+        self._prev_cpu = read_cpu_times()
+        self._prev_disk = read_diskstats_totals()
+        self._prev_net = read_net_dev(self._iface)
+        self._prev_pticks, _, _ = read_procs({}, 0.0, 1)
+        self._prev_m = time.monotonic()
+        self._last_slow = 0.0
+        self._mounts: list[dict[str, Any]] = []
+        self._ports: list[dict[str, Any]] = []
+        self._services: list[dict[str, Any]] = []
+        self._failed = 0
+        self._users = 0
+        self._hist: collections.deque[dict[str, Any]] = collections.deque(maxlen=HISTORY_MAXLEN)
+        self._latest: dict[str, Any] = {}
+        time.sleep(0.5)
+        self._collect()
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, name="vps-metrics", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        with self._cond:
+            self._cond.notify_all()
+        if self._thread:
+            self._thread.join(timeout=3)
+
+    def _run(self) -> None:
+        while not self._stop.wait(SAMPLE_INTERVAL):
+            try:
+                self._collect()
+            except Exception:
+                continue
+
+    def _collect(self) -> None:
+        nm, nt = time.monotonic(), time.time()
+        dt = max(0.1, nm - self._prev_m)
+        cc = read_cpu_times()
+        dtot = max(1, cc["total"] - self._prev_cpu["total"])
+        du = max(0, (cc["user"] + cc["nice"]) - (self._prev_cpu["user"] + self._prev_cpu["nice"]))
+        ds = max(0, (cc["system"] + cc["irq"] + cc["softirq"]) - (self._prev_cpu["system"] + self._prev_cpu["irq"] + self._prev_cpu["softirq"]))
+        dio = max(0, cc["iowait"] - self._prev_cpu["iowait"])
+        didle = max(0, cc["idle"] - self._prev_cpu["idle"])
+        cpu_pct = round(max(0.0, min(100.0, ((dtot - didle - dio) / dtot) * 100.0)), 1)
+        self._prev_cpu = cc
+        try:
+            l1, l5, l15 = os.getloadavg()
+        except OSError:
+            l1 = l5 = l15 = 0.0
+        mem = read_meminfo()
+        cd = read_diskstats_totals()
+        dr = max(0.0, (cd["read_bytes"] - self._prev_disk["read_bytes"]) / dt)
+        dw = max(0.0, (cd["write_bytes"] - self._prev_disk["write_bytes"]) / dt)
+        self._prev_disk = cd
+        cn = read_net_dev(self._iface)
+        rx = max(0.0, (cn["rx_bytes"] - self._prev_net["rx_bytes"]) / dt)
+        tx = max(0.0, (cn["tx_bytes"] - self._prev_net["tx_bytes"]) / dt)
+        rxp = max(0.0, (cn["rx_packets"] - self._prev_net["rx_packets"]) / dt)
+        txp = max(0.0, (cn["tx_packets"] - self._prev_net["tx_packets"]) / dt)
+        self._prev_net = cn
+        mtu_raw = read_text(f"/sys/class/net/{self._iface}/mtu", "0").strip()
+        oper = read_text(f"/sys/class/net/{self._iface}/operstate", "unknown").strip() or "unknown"
+        self._prev_pticks, procs, pcounts = read_procs(self._prev_pticks, dt, mem["total"])
+
+        if nm - self._last_slow >= 6.0 or not self._mounts:
+            self._mounts = read_mounts()
+            self._ports = read_ports()
+            self._services, self._failed = read_services()
+            try:
+                self._users = sum(1 for ln in subprocess.check_output(["who"], stderr=subprocess.DEVNULL, text=True, timeout=2).splitlines() if ln.strip())
+            except Exception:
+                self._users = 0
+            self._last_slow = nm
+        self._prev_m = nm
+
+        up_txt = read_text("/proc/uptime").split()
+        uptime_s = float(up_txt[0]) if up_txt else 0.0
+        pm = self._mounts[0] if self._mounts else {"device": "/dev/vda2", "mount": "/", "fstype": "ext4", "total": 0, "used": 0, "available": 0, "percent": 0.0, "inodes_total": 0, "inodes_used": 0}
+        hp = {"ts": round(nt, 1), "cpu": cpu_pct, "ram": mem["percent"], "rx_bps": round(rx, 1), "tx_bps": round(tx, 1), "disk_read_bps": round(dr, 1), "disk_write_bps": round(dw, 1)}
+        snap = {
+            "timestamp": round(nt, 3),
+            "host": {**self._static, "uptime_seconds": round(uptime_s, 0), "users_online": self._users, "failed_units": self._failed},
+            "cpu": {"percent": cpu_pct, "user": round(du / dtot * 100.0, 1), "system": round(ds / dtot * 100.0, 1), "iowait": round(dio / dtot * 100.0, 1), "load_avg": [round(l1, 2), round(l5, 2), round(l15, 2)]},
+            "memory": mem,
+            "disk": {"primary": pm, "mounts": self._mounts, "read_bps": round(dr, 1), "write_bps": round(dw, 1)},
+            "network": {"iface": self._iface, "operstate": oper, "mtu": int(mtu_raw) if mtu_raw.isdigit() else 0, "rx_bps": round(rx, 1), "tx_bps": round(tx, 1), "rx_pps": round(rxp, 1), "tx_pps": round(txp, 1), "rx_bytes_total": cn["rx_bytes"], "tx_bytes_total": cn["tx_bytes"], "rx_errors": cn["rx_errors"], "tx_errors": cn["tx_errors"], "rx_dropped": cn["rx_dropped"], "tx_dropped": cn["tx_dropped"]},
+            "services": self._services, "ports": self._ports,
+            "processes": {"counts": pcounts, "top_cpu": sorted(procs, key=lambda p: (p["cpu_percent"], p["mem_bytes"]), reverse=True)[:12], "top_mem": sorted(procs, key=lambda p: (p["mem_bytes"], p["cpu_percent"]), reverse=True)[:12]},
+        }
+        with self._cond:
+            self._hist.append(hp)
+            self._latest = snap
+            self._ver += 1
+            self._cond.notify_all()
+
+    def get_full(self) -> tuple[int, dict[str, Any]]:
+        with self._lock:
+            return self._ver, {**self._latest, "history": list(self._hist)}
+
+    def wait_next(self, last_ver: int, timeout: float = 15.0) -> tuple[int, dict[str, Any] | None]:
+        with self._cond:
+            if self._ver == last_ver and not self._stop.is_set():
+                self._cond.wait(timeout=timeout)
+            if self._stop.is_set() or self._ver == last_ver:
+                return last_ver, None
+            return self._ver, {**self._latest, "history_point": self._hist[-1] if self._hist else None}
+
+
+collector: MetricsCollector
+panel_db: PanelDB
+mgr: InstanceManager
+login_limiter = RateLimiter(max_attempts=8, window_sec=300.0)
+sse_sem = threading.Semaphore(MAX_SSE_CLIENTS)
+
+
+class Handler(BaseHTTPRequestHandler):
+    # Clean per-request close behind Caddy (clients still get HTTP/2 & HTTP/3 from Caddy)
+    protocol_version = "HTTP/1.0"
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        return
+
+    def _ip(self) -> str:
+        return self.headers.get("X-Forwarded-For", "").split(",")[0].strip() or (self.client_address[0] if self.client_address else "unknown")
+
+    def _cookie_tok(self) -> str:
+        c = SimpleCookie()
+        try:
+            c.load(self.headers.get("Cookie", ""))
+        except Exception:
+            return ""
+        m = c.get(SESSION_COOKIE_NAME)
+        return m.value if m else ""
+
+    def _session(self) -> dict[str, Any] | None:
+        return panel_db.get_session(self._cookie_tok())
+
+    def _cookie_hdr(self, tok: str, clear: bool = False) -> str:
+        if clear:
+            return f"{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"
+        return f"{SESSION_COOKIE_NAME}={tok}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={SESSION_TTL_SECONDS}"
+
+    def _json(self, payload: Any, status: int = HTTPStatus.OK, extra: dict[str, str] | None = None, head: bool = False) -> None:
+        body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
+        if extra:
+            for k, v in extra.items():
+                self.send_header(k, v)
+        self.end_headers()
+        if not head:
+            self.wfile.write(body)
+
+    def _bytes(self, data: bytes, ctype: str, filename: str | None = None, cache: str = "no-store", head: bool = False) -> None:
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", cache)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
+        if filename:
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.end_headers()
+        if not head:
+            self.wfile.write(data)
+
+    def _read_body(self, limit: int = MAX_JSON_BYTES) -> bytes:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            raise ValueError("Некорректный Content-Length")
+        if length < 0 or length > limit:
+            raise ValueError("Размер запроса превышает лимит")
+        return self.rfile.read(length) if length > 0 else b""
+
+    def _read_json(self) -> dict[str, Any]:
+        raw = self._read_body(MAX_JSON_BYTES)
+        if not raw:
+            return {}
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+        except Exception:
+            raise ValueError("Некорректный JSON")
+        if not isinstance(obj, dict):
+            raise ValueError("Ожидается JSON-объект")
+        return obj
+
+    def _auth(self, csrf: bool = False) -> dict[str, Any] | None:
+        s = self._session()
+        if not s:
+            self._json({"error": "Требуется вход"}, HTTPStatus.UNAUTHORIZED)
+            return None
+        if csrf:
+            sent = self.headers.get("X-CSRF-Token", "")
+            if not sent or not hmac.compare_digest(sent, s["csrf_token"]):
+                self._json({"error": "Недействительный CSRF-токен"}, HTTPStatus.FORBIDDEN)
+                return None
+        return s
+
+    def _exec(self, fn: Any) -> None:
+        try:
+            res = fn()
+            self._json(res if res is not None else {"ok": True})
+        except KeyError as e:
+            self._json({"error": str(e.args[0] if e.args else "Не найдено")}, HTTPStatus.NOT_FOUND)
+        except FileNotFoundError as e:
+            self._json({"error": str(e)}, HTTPStatus.NOT_FOUND)
+        except ValueError as e:
+            self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+        except Exception as e:
+            self._json({"error": f"Ошибка сервера: {e}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _sse_metrics(self) -> None:
+        if not sse_sem.acquire(blocking=False):
+            self._json({"error": "Слишком много потоков"}, HTTPStatus.TOO_MANY_REQUESTS)
+            return
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            lv, init = collector.get_full()
+            self.wfile.write(f"event: init\ndata: {json.dumps(init, separators=(',', ':'), ensure_ascii=False)}\n\n".encode("utf-8"))
+            self.wfile.flush()
+            while True:
+                nv, payload = collector.wait_next(lv, timeout=15.0)
+                if payload is None:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    if collector._stop.is_set():
+                        break
+                    continue
+                lv = nv
+                self.wfile.write(f"event: update\ndata: {json.dumps(payload, separators=(',', ':'), ensure_ascii=False)}\n\n".encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            sse_sem.release()
+
+    def _sse_logs(self, iid: str) -> None:
+        try:
+            init = mgr.get_logs(iid, tail=250)
+        except KeyError:
+            self._json({"error": "Контейнер не найден"}, HTTPStatus.NOT_FOUND)
+            return
+        if not sse_sem.acquire(blocking=False):
+            self._json({"error": "Слишком много потоков"}, HTTPStatus.TOO_MANY_REQUESTS)
+            return
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            ls = init["seq"]
+            self.wfile.write(f"event: init\ndata: {json.dumps({'lines': init['lines']}, separators=(',', ':'), ensure_ascii=False)}\n\n".encode("utf-8"))
+            self.wfile.flush()
+            while True:
+                ns, lines = mgr.wait_logs(iid, ls, timeout=15.0)
+                if not lines:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    if mgr._stop_event.is_set():
+                        break
+                    ls = ns
+                    continue
+                ls = ns
+                self.wfile.write(f"event: lines\ndata: {json.dumps({'lines': lines}, separators=(',', ':'), ensure_ascii=False)}\n\n".encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            sse_sem.release()
+
+    def do_HEAD(self) -> None:
+        path = urlparse(self.path).path
+        if path == "/api/health":
+            self._json({"status": "ok"}, head=True)
+        elif path in STATIC_FILES:
+            fn, ct = STATIC_FILES[path]
+            fp = (STATIC_DIR / fn).resolve()
+            if fp.is_file() and STATIC_DIR.resolve() in fp.parents:
+                self._bytes(fp.read_bytes(), ct, cache="no-cache" if fn == "index.html" else "public, max-age=300", head=True)
+            else:
+                self._json({"error": "not found"}, HTTPStatus.NOT_FOUND, head=True)
+        else:
+            self._json({"error": "not found"}, HTTPStatus.NOT_FOUND, head=True)
+
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        path, qs = parsed.path, parse_qs(parsed.query)
+        if path == "/api/health":
+            self._json({"status": "ok"}); return
+        if path in STATIC_FILES:
+            fn, ct = STATIC_FILES[path]
+            fp = (STATIC_DIR / fn).resolve()
+            if fp.is_file() and STATIC_DIR.resolve() in fp.parents:
+                self._bytes(fp.read_bytes(), ct, cache="no-cache" if fn == "index.html" else "public, max-age=300")
+            else:
+                self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+            return
+        if path == "/api/auth/me":
+            s = self._session()
+            self._json({"authenticated": bool(s), **({"username": s["username"], "csrf_token": s["csrf_token"], "sessions_active": panel_db.count_sessions()} if s else {})})
+            return
+
+        s = self._auth(csrf=False)
+        if not s:
+            return
+        if path == "/api/vps/metrics":
+            self._json(collector.get_full()[1])
+        elif path == "/api/vps/stream":
+            self._sse_metrics()
+        elif path == "/api/instances":
+            self._json({"instances": mgr.list_instances(), "summary": mgr.get_summary()})
+        elif path == "/api/settings/summary":
+            self._json({"username": s["username"], "sessions_active": panel_db.count_sessions(), "domain": PUBLIC_DOMAIN, "ipv4": PUBLIC_IP_HINT, "data_dir": str(DATA_DIR), "summary": mgr.get_summary()})
+        else:
+            m = re.fullmatch(r"/api/instances/([a-z0-9]+)", path)
+            if m:
+                d = mgr.get_instance(m.group(1))
+                self._json(d) if d else self._json({"error": "Не найдено"}, HTTPStatus.NOT_FOUND)
+                return
+            m = re.fullmatch(r"/api/instances/([a-z0-9]+)/files", path)
+            if m:
+                self._exec(lambda: mgr.list_dir(m.group(1), unquote((qs.get("dir") or [""])[0]))); return
+            m = re.fullmatch(r"/api/instances/([a-z0-9]+)/file", path)
+            if m:
+                self._exec(lambda: mgr.read_file(m.group(1), unquote((qs.get("path") or [""])[0]))); return
+            m = re.fullmatch(r"/api/instances/([a-z0-9]+)/env", path)
+            if m:
+                self._exec(lambda: mgr.get_env(m.group(1))); return
+            m = re.fullmatch(r"/api/instances/([a-z0-9]+)/logs", path)
+            if m:
+                t = (qs.get("tail") or ["250"])[0]
+                self._exec(lambda: mgr.get_logs(m.group(1), int(t) if t.isdigit() else 250)); return
+            m = re.fullmatch(r"/api/instances/([a-z0-9]+)/logs/stream", path)
+            if m:
+                self._sse_logs(m.group(1)); return
+            m = re.fullmatch(r"/api/instances/([a-z0-9]+)/logs/download", path)
+            if m:
+                try:
+                    self._bytes(mgr.download_log(m.group(1)), "text/plain; charset=utf-8", filename=f"server-{m.group(1)}.log")
+                except KeyError:
+                    self._json({"error": "Не найдено"}, HTTPStatus.NOT_FOUND)
+                return
+            self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        path, qs = parsed.path, parse_qs(parsed.query)
+        if path == "/api/auth/login":
+            ip = self._ip()
+            blocked, ra = login_limiter.is_blocked(ip)
+            if blocked:
+                self._json({"error": f"Слишком много попыток. Подожди {ra} с."}, HTTPStatus.TOO_MANY_REQUESTS, {"Retry-After": str(ra)}); return
+            try:
+                b = self._read_json()
+            except ValueError as e:
+                self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST); return
+            u = panel_db.authenticate(str(b.get("username", "")), str(b.get("password", "")))
+            if not u:
+                login_limiter.record_failure(ip)
+                self._json({"error": "Неверный логин или пароль"}, HTTPStatus.UNAUTHORIZED); return
+            login_limiter.reset(ip)
+            tok, csrf, _ = panel_db.create_session(u["id"], self.headers.get("User-Agent", ""))
+            self._json({"authenticated": True, "username": u["username"], "csrf_token": csrf}, HTTPStatus.OK, {"Set-Cookie": self._cookie_hdr(tok)})
+            return
+
+        s = self._auth(csrf=True)
+        if not s:
+            return
+        if path == "/api/auth/logout":
+            panel_db.delete_session(self._cookie_tok())
+            self._json({"ok": True}, HTTPStatus.OK, {"Set-Cookie": self._cookie_hdr("", clear=True)}); return
+        if path == "/api/auth/password":
+            def act():
+                b = self._read_json()
+                ok, msg = panel_db.update_credentials(s["user_id"], str(b.get("current_password", "")), str(b.get("new_username", "")).strip() or None, str(b.get("new_password", "")) or None, s["token_hash"])
+                if not ok:
+                    raise ValueError(msg)
+                return {"ok": True, "message": msg}
+            self._exec(act); return
+        if path == "/api/instances":
+            self._exec(lambda: mgr.create_instance(self._read_json())); return
+
+        m = re.fullmatch(r"/api/instances/([a-z0-9]+)/upload", path)
+        if m:
+            rel = unquote((qs.get("path") or [""])[0])
+            self._exec(lambda: mgr.upload_raw_file(m.group(1), rel, self._read_body(MAX_UPLOAD_BYTES))); return
+        m = re.fullmatch(r"/api/instances/([a-z0-9]+)/upload-zip", path)
+        if m:
+            dest = unquote((qs.get("dir") or [""])[0])
+            self._exec(lambda: mgr.extract_zip_bytes(m.group(1), self._read_body(MAX_UPLOAD_BYTES), dest)); return
+        m = re.fullmatch(r"/api/instances/([a-z0-9]+)/(start|stop|kill|restart|mkdir|rename|clone|packages|venv-reset|logs/clear)", path)
+        if m:
+            iid, act = m.group(1), m.group(2)
+            if act == "start": self._exec(lambda: mgr.start_instance(iid))
+            elif act == "stop": self._exec(lambda: mgr.stop_instance(iid, force=False))
+            elif act == "kill": self._exec(lambda: mgr.stop_instance(iid, force=True))
+            elif act == "restart": self._exec(lambda: mgr.restart_instance(iid))
+            elif act == "mkdir": self._exec(lambda: mgr.mkdir(iid, str(self._read_json().get("path", ""))))
+            elif act == "rename": self._exec(lambda: (b := self._read_json(), mgr.rename_entry(iid, str(b.get("old_path", "")), str(b.get("new_path", ""))))[1])
+            elif act == "clone": self._exec(lambda: mgr.clone_repo(iid, str(self._read_json().get("git_url", ""))))
+            elif act == "packages": self._exec(lambda: mgr.install_packages(iid, str(self._read_json().get("requirements", ""))))
+            elif act == "venv-reset": self._exec(lambda: mgr.reset_venv(iid))
+            elif act == "logs/clear": self._exec(lambda: (mgr.clear_logs(iid), {"ok": True})[1])
+            return
+        self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+
+    def do_PUT(self) -> None:
+        if not self._auth(csrf=True):
+            return
+        path = urlparse(self.path).path
+        m = re.fullmatch(r"/api/instances/([a-z0-9]+)/file", path)
+        if m:
+            self._exec(lambda: (b := self._read_json(), mgr.write_file(m.group(1), str(b.get("path", "")), str(b.get("content", ""))))[1]); return
+        m = re.fullmatch(r"/api/instances/([a-z0-9]+)/env", path)
+        if m:
+            self._exec(lambda: mgr.save_env(m.group(1), self._read_json().get("items", []))); return
+        self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+
+    def do_PATCH(self) -> None:
+        if not self._auth(csrf=True):
+            return
+        m = re.fullmatch(r"/api/instances/([a-z0-9]+)", urlparse(self.path).path)
+        if m:
+            self._exec(lambda: mgr.update_instance(m.group(1), self._read_json())); return
+        self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+
+    def do_DELETE(self) -> None:
+        if not self._auth(csrf=True):
+            return
+        parsed = urlparse(self.path)
+        path, qs = parsed.path, parse_qs(parsed.query)
+        m = re.fullmatch(r"/api/instances/([a-z0-9]+)", path)
+        if m:
+            self._exec(lambda: (mgr.delete_instance(m.group(1)), {"ok": True})[1]); return
+        m = re.fullmatch(r"/api/instances/([a-z0-9]+)/file", path)
+        if m:
+            self._exec(lambda: (mgr.delete_entry(m.group(1), unquote((qs.get("path") or [""])[0])), {"ok": True})[1]); return
+        self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+
+
+def main() -> None:
+    global collector, panel_db, mgr
+    panel_db = PanelDB()
+    if not panel_db.has_users():
+        u = os.environ.get("BOTDACTYL_INIT_USER", "admin")
+        p = os.environ.get("BOTDACTYL_INIT_PASS", "") or secrets.token_urlsafe(14)
+        panel_db.ensure_user(u, p)
+        creds = DATA_DIR / "credentials.txt"
+        creds.write_text(f"username={u}\npassword={p}\n", encoding="utf-8")
+        try:
+            os.chmod(str(creds), 0o600)
+        except OSError:
+            pass
+
+    collector = MetricsCollector()
+    collector.start()
+    mgr = InstanceManager(panel_db)
+    mgr.start_supervisor()
+
+    httpd = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
+    httpd.daemon_threads = True
+
+    def stop_sig(_s: int, _f: Any) -> None:
+        collector.stop()
+        mgr.shutdown()
+        threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop_sig)
+    signal.signal(signal.SIGINT, stop_sig)
+    try:
+        httpd.serve_forever()
+    finally:
+        collector.stop()
+        mgr.shutdown()
+        panel_db.close()
+        httpd.server_close()
+
+
+if __name__ == "__main__":
+    main()

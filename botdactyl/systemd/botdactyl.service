@@ -1,0 +1,35 @@
+[Unit]
+Description=BotDactyl — Pterodactyl-style VPS & Python Bot Panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=botdactyl
+Group=botdactyl
+WorkingDirectory=/opt/botdactyl
+Environment=BOTDACTYL_HOST=127.0.0.1
+Environment=BOTDACTYL_PORT=8080
+Environment=BOTDACTYL_DOMAIN=__DOMAIN__
+Environment=BOTDACTYL_IP=__IP__
+Environment=BOTDACTYL_DATA_DIR=/var/lib/botdactyl
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /opt/botdactyl/server.py
+Restart=always
+RestartSec=3
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/botdactyl
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+MemoryMax=1200M
+CPUQuota=80%
+
+[Install]
+WantedBy=multi-user.target
