@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BotDactyl</title>
+  <meta name="description" content="Панель управления Python-ботами и VPS">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <!-- Custom smooth cursor (enabled automatically on fine-pointer desktops) -->
+  <div id="cur-dot" class="cur-dot" aria-hidden="true"></div>
+  <div id="cur-ring" class="cur-ring" aria-hidden="true"></div>
+
+  <!-- Loading Gate -->
+  <div id="boot-screen" class="boot-screen">
+    <div class="boot-line"></div>
+  </div>
+
+  <!-- Login View -->
+  <div id="login-view" class="login-wrap hidden">
+    <div class="login-shell">
+      <div class="hero-card login-hero">
+        <span class="micro-label">ДОСТУП К ПАНЕЛИ</span>
+        <h1 class="hero-title">BotDactyl <span class="pastel">control panel</span></h1>
+      </div>
+      <div class="panel-card login-body">
+        <p class="lead-text" id="login-domain">Панель управления ботами и VPS</p>
+        <form id="login-form" class="form-stack" autocomplete="on">
+          <label class="field">
+            <span>Логин</span>
+            <input type="text" id="login-user" name="username" autocomplete="username" placeholder="admin" required>
+          </label>
+          <label class="field">
+            <span>Пароль</span>
+            <input type="password" id="login-pass" name="password" autocomplete="current-password" placeholder="••••••••••••" required>
+          </label>
+          <div id="login-error" class="alert alert-err hidden" role="alert"></div>
+          <button type="submit" class="pill-cta" id="login-submit">
+            <span>Войти в панель</span>
+            <span class="arrow">↗</span>
+          </button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Workspace Layout (Fixed 3-Block Sidebar + Editorial Content Column) -->
+  <div id="app-shell" class="layout hidden">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <!-- Block 1: Metadata Card -->
+      <div class="side-card meta-card">
+        <div class="micro-label">О СЕРВЕРЕ</div>
+        <dl class="meta-rows">
+          <div>
+            <dt>Хост</dt>
+            <dd id="side-host" class="truncate">—</dd>
+          </div>
+          <div>
+            <dt>Состояние</dt>
+            <dd id="side-conn" class="meta-status"><i class="s-dot" id="conn-dot"></i><span id="conn-text">Подключение</span></dd>
+          </div>
+          <div>
+            <dt>Аптайм</dt>
+            <dd id="side-uptime">—</dd>
+          </div>
+          <div>
+            <dt>Оператор</dt>
+            <dd class="operator-row">
+              <span id="side-user">admin</span>
+              <button type="button" class="text-action" id="btn-logout" title="Выйти">выйти</button>
+            </dd>
+          </div>
+        </dl>
+      </div>
+
+      <!-- Block 2: Numbered Scrollable Navigation -->
+      <nav class="side-card nav-card" aria-label="Навигация">
+        <div class="nav-scroll" id="side-nav">
+          <div class="nav-group-label">ПАНЕЛЬ</div>
+          <button type="button" class="nav-item active" data-tab="servers">
+            <span class="nav-num">01</span>
+            <span class="nav-title">Серверы и контейнеры</span>
+          </button>
+          <button type="button" class="nav-item" data-tab="vps">
+            <span class="nav-num">02</span>
+            <span class="nav-title">Состояние VPS</span>
+          </button>
+          <button type="button" class="nav-item" data-tab="settings">
+            <span class="nav-num">03</span>
+            <span class="nav-title">Настройки панели</span>
+          </button>
+
+          <div id="nav-inst-section" class="nav-inst-section hidden">
+            <div class="nav-group-label" id="nav-inst-label">КОНТЕЙНЕР</div>
+            <button type="button" class="nav-item" data-sub="console">
+              <span class="nav-num">04</span>
+              <span class="nav-title">Console</span>
+            </button>
+            <button type="button" class="nav-item" data-sub="files">
+              <span class="nav-num">05</span>
+              <span class="nav-title">Files</span>
+            </button>
+            <button type="button" class="nav-item" data-sub="startup">
+              <span class="nav-num">06</span>
+              <span class="nav-title">Startup</span>
+            </button>
+            <button type="button" class="nav-item" data-sub="env">
+              <span class="nav-num">07</span>
+              <span class="nav-title">Env</span>
+            </button>
+            <button type="button" class="nav-item" data-sub="settings">
+              <span class="nav-num">08</span>
+              <span class="nav-title">Параметры</span>
+            </button>
+          </div>
+
+          <div id="nav-quick-list" class="nav-quick-list"></div>
+        </div>
+      </nav>
+
+      <!-- Block 3: Bottom Action Card -->
+      <div class="side-card cta-card">
+        <span class="cta-sub">Новый контейнер</span>
+        <strong class="cta-title">Чистый Python без шаблонов</strong>
+        <button type="button" class="pill-cta" id="side-create-btn">
+          <span>Создать сервер</span>
+          <span class="arrow">↗</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Mobile Top Bar -->
+    <div class="mobile-bar">
+      <strong>BotDactyl</strong>
+      <button type="button" class="pill-cta sm" id="mobile-menu-btn">Меню</button>
+    </div>
+
+    <!-- Main Content Column -->
+    <main class="main-col">
+      <div class="top-rule"></div>
+
+      <!-- ==================== TAB: SERVERS ==================== -->
+      <div id="tab-servers" class="view-panel active">
+        <!-- List View -->
+        <div id="srv-list-view" class="content-flow">
+          <div class="hero-card">
+            <h1 class="hero-title">Управление <span class="pastel">ботами на VPS</span></h1>
+          </div>
+          <p class="lead-text" id="srv-lead">Изолированные Python-контейнеры: свой код, файлы, окружение и живая консоль.</p>
+
+          <div class="section-head">
+            <div>
+              <h2>01. Список контейнеров</h2>
+              <p class="sub-note" id="srv-meta-line">Всего: 0 · Запущено: 0 · Сбоев: 0 · Ресурсы: 0 МБ</p>
+            </div>
+            <div class="inline-actions">
+              <button type="button" class="outline-btn" id="btn-srv-refresh">Обновить</button>
+              <button type="button" class="outline-btn accent" id="btn-open-create">Создать сервер ↗</button>
+            </div>
+          </div>
+
+          <div id="srv-list" class="surface-box list-box hidden"></div>
+
+          <div id="srv-empty" class="surface-box empty-box">
+            <p class="empty-copy">Пока не создано ни одного контейнера. Нажми «Создать сервер», загрузи свой <code>bot.py</code>, архив <code>.zip</code> или клонируй репозиторий по HTTPS, задай команду запуска и нажми <strong>Start</strong>.</p>
+          </div>
+        </div>
+
+        <!-- Instance Detail View -->
+        <div id="srv-detail-view" class="content-flow hidden">
+          <div class="hero-card hero-compact">
+            <div class="hero-meta-row">
+              <button type="button" class="crumb-back" id="btn-back">← Все серверы</button>
+              <span class="state-chip" id="sd-status"><i class="s-dot"></i><span>Offline</span></span>
+            </div>
+            <h1 class="hero-title"><span id="sd-name">Server</span> <span class="pastel" id="sd-subhead">console</span></h1>
+          </div>
+          <div class="detail-meta-bar">
+            <p class="sub-note mono" id="sd-id">—</p>
+            <div class="power-row">
+              <button type="button" class="pwr-btn start" id="pwr-start">Start</button>
+              <button type="button" class="pwr-btn restart" id="pwr-restart">Restart</button>
+              <button type="button" class="pwr-btn stop" id="pwr-stop">Stop</button>
+              <button type="button" class="pwr-btn kill" id="pwr-kill">Kill</button>
+            </div>
+          </div>
+
+          <div id="sd-err" class="alert alert-err hidden"></div>
+
+          <!-- Inline subnav (mirrors sidebar 04–08) -->
+          <div class="inline-tabs" id="srv-subnav">
+            <button type="button" class="it-btn active" data-sub="console">Console</button>
+            <button type="button" class="it-btn" data-sub="files">Files</button>
+            <button type="button" class="it-btn" data-sub="startup">Startup</button>
+            <button type="button" class="it-btn" data-sub="env">Env</button>
+            <button type="button" class="it-btn" data-sub="settings">Параметры</button>
+          </div>
+
+          <!-- Console -->
+          <section id="sub-console" class="sub-panel">
+            <div class="metrics-strip">
+              <div class="strip-item"><span>Аптайм / PID</span><strong class="mono" id="cn-uptime">Offline</strong></div>
+              <div class="strip-item"><span>CPU</span><strong class="mono" id="cn-cpu">0.0%</strong></div>
+              <div class="strip-item"><span>Память</span><strong class="mono" id="cn-ram">0 МБ</strong></div>
+              <div class="strip-item"><span>Диск</span><strong class="mono" id="cn-disk">0 МБ</strong></div>
+            </div>
+            <div class="surface-box console-wrap">
+              <div class="box-head">
+                <div class="box-title-row">
+                  <span class="micro-label">STDOUT / STDERR</span>
+                  <span class="mini-status" id="log-pill"><i class="s-dot" id="log-dot"></i><span id="log-state">Подкл…</span></span>
+                </div>
+                <div class="inline-actions">
+                  <input type="search" class="slim-input" id="log-filter" placeholder="Фильтр…">
+                  <label class="chk"><input type="checkbox" id="log-auto" checked><span>Авто</span></label>
+                  <a class="outline-btn sm" id="log-dl" href="#" download>Скачать</a>
+                  <button type="button" class="outline-btn sm" id="log-clear">Очистить</button>
+                </div>
+              </div>
+              <pre id="console-out" class="console mono"></pre>
+            </div>
+          </section>
+
+          <!-- Files -->
+          <section id="sub-files" class="sub-panel hidden">
+            <div id="fm-browser" class="surface-box">
+              <div class="box-head">
+                <div class="breadcrumbs mono" id="fm-crumbs"></div>
+                <div class="inline-actions wrap">
+                  <button type="button" class="outline-btn sm" id="fm-new-dir">+ Папка</button>
+                  <button type="button" class="outline-btn sm" id="fm-new-file">+ Файл</button>
+                  <label class="outline-btn sm upload-lbl">Загрузить<input type="file" id="fm-upload-file" class="hidden"></label>
+                  <label class="outline-btn sm upload-lbl">ZIP<input type="file" id="fm-upload-zip" accept=".zip" class="hidden"></label>
+                  <button type="button" class="outline-btn sm" id="fm-git-btn">Git Clone</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Имя</th><th class="num">Размер</th><th class="num">Действия</th></tr></thead>
+                  <tbody id="fm-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div id="fm-editor" class="surface-box hidden">
+              <div class="box-head">
+                <div class="box-title-row">
+                  <button type="button" class="outline-btn sm" id="ed-back">← Файлы</button>
+                  <strong class="mono" id="ed-path">—</strong>
+                </div>
+                <div class="inline-actions">
+                  <span class="sub-note">Ctrl+S</span>
+                  <button type="button" class="outline-btn accent sm" id="ed-save">Сохранить</button>
+                </div>
+              </div>
+              <textarea id="ed-area" class="code-area mono" spellcheck="false"></textarea>
+            </div>
+          </section>
+
+          <!-- Startup -->
+          <section id="sub-startup" class="sub-panel hidden">
+            <div class="split-2">
+              <div class="surface-box form-stack">
+                <span class="micro-label">КОМАНДА ЗАПУСКА</span>
+                <p class="sub-note">Запускается внутри <code>/app</code> с подстановкой виртуального окружения <code>venv</code>.</p>
+                <label class="field">
+                  <span>Startup Command</span>
+                  <input type="text" id="su-cmd" class="mono" placeholder="python bot.py">
+                </label>
+                <label class="chk"><input type="checkbox" id="su-autorestart"><span>Автоперезапуск при падении (до 8 попыток)</span></label>
+                <div><button type="button" class="pill-cta sm" id="su-save"><span>Сохранить Startup</span><span class="arrow">↗</span></button></div>
+              </div>
+              <div class="surface-box form-stack">
+                <span class="micro-label">ЗАВИСИМОСТИ PYTHON</span>
+                <p class="sub-note">Окружение: <strong id="su-venv">Системный Python 3</strong></p>
+                <textarea id="su-reqs" class="mono" rows="7" placeholder="aiogram>=3.13,<4&#10;aiohttp>=3.10"></textarea>
+                <div><button type="button" class="pill-cta sm" id="su-install"><span>Установить пакеты</span><span class="arrow">↗</span></button></div>
+                <p class="sub-note">Вывод <code>pip install</code> отображается в разделе <strong>Console</strong>.</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- Env -->
+          <section id="sub-env" class="sub-panel hidden">
+            <div class="surface-box form-stack">
+              <div class="box-head">
+                <div>
+                  <span class="micro-label">ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ</span>
+                  <p class="sub-note">Токены, ключи и пароли скрываются в интерфейсе и логах, права файла <code>0600</code>.</p>
+                </div>
+                <button type="button" class="outline-btn sm" id="env-add">+ Переменная</button>
+              </div>
+              <div id="env-rows" class="env-list"></div>
+              <div><button type="button" class="pill-cta sm" id="env-save"><span>Сохранить .env</span><span class="arrow">↗</span></button></div>
+            </div>
+          </section>
+
+          <!-- Instance Settings -->
+          <section id="sub-settings" class="sub-panel hidden">
+            <div class="split-2">
+              <div class="surface-box form-stack">
+                <span class="micro-label">МЕТАДАННЫЕ</span>
+                <label class="field"><span>Название</span><input type="text" id="is-name"></label>
+                <label class="field"><span>Описание</span><input type="text" id="is-desc" placeholder="Опционально"></label>
+                <div><button type="button" class="pill-cta sm" id="is-save"><span>Сохранить</span><span class="arrow">↗</span></button></div>
+              </div>
+              <div class="surface-box form-stack">
+                <span class="micro-label">ОБСЛУЖИВАНИЕ</span>
+                <p class="sub-note">Сброс удалит текущее окружение <code>venv</code> — при следующей установке пакетов оно создастся заново.</p>
+                <div class="inline-actions wrap">
+                  <button type="button" class="outline-btn warn" id="is-reset-venv">Сбросить venv</button>
+                  <button type="button" class="outline-btn danger" id="is-delete">Удалить сервер</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ==================== TAB: VPS ==================== -->
+      <div id="tab-vps" class="view-panel hidden content-flow">
+        <div class="hero-card">
+          <h1 class="hero-title">Телеметрия <span class="pastel">сервера VPS</span></h1>
+        </div>
+        <div class="detail-meta-bar">
+          <p class="lead-text" id="vps-updated">Ожидание данных…</p>
+          <div class="inline-actions">
+            <button type="button" class="outline-btn sm" id="vps-pause">Пауза</button>
+            <button type="button" class="outline-btn sm" id="vps-refresh">Обновить</button>
+          </div>
+        </div>
+
+        <div class="metrics-strip">
+          <div class="strip-item">
+            <span>Процессор</span>
+            <strong class="mono"><span id="cpu-val">0.0</span>%</strong>
+            <small id="cpu-meta">User 0% · Sys 0% · I/O 0%</small>
+          </div>
+          <div class="strip-item">
+            <span>Память RAM</span>
+            <strong class="mono"><span id="ram-val">0.0</span>%</strong>
+            <small id="ram-meta">—</small>
+          </div>
+          <div class="strip-item">
+            <span>Диск (/)</span>
+            <strong class="mono"><span id="disk-val">0.0</span>%</strong>
+            <small id="disk-meta">—</small>
+          </div>
+          <div class="strip-item">
+            <span>Сеть (<span id="net-if">ens3</span>)</span>
+            <strong class="mono" id="net-rx">↓ 0 B/s</strong>
+            <small id="net-meta">—</small>
+          </div>
+        </div>
+
+        <div class="surface-box">
+          <div class="box-head">
+            <div>
+              <h2>Нагрузка CPU и памяти</h2>
+              <p class="sub-note" id="cpu-load-line">Load avg: —</p>
+            </div>
+            <div class="seg" id="vps-range">
+              <button type="button" data-n="30">1 мин</button>
+              <button type="button" data-n="60">2 мин</button>
+              <button type="button" class="active" data-n="120">4 мин</button>
+            </div>
+          </div>
+          <div class="chart-wrap"><canvas id="ch-cpu"></canvas></div>
+        </div>
+
+        <div class="split-2">
+          <div class="surface-box">
+            <div class="box-head"><span class="micro-label">СЕТЬ (RX / TX)</span><span class="sub-note" id="net-err">Err/Drop: 0/0</span></div>
+            <div class="chart-wrap sm"><canvas id="ch-net"></canvas></div>
+          </div>
+          <div class="surface-box">
+            <div class="box-head"><span class="micro-label">ДИСК I/O (R / W)</span><span class="sub-note" id="disk-io">—</span></div>
+            <div class="chart-wrap sm"><canvas id="ch-disk"></canvas></div>
+          </div>
+        </div>
+
+        <div class="split-2">
+          <div class="surface-box">
+            <div class="box-head"><span class="micro-label">СЛУЖБЫ SYSTEMD</span><span class="sub-note" id="vps-failed">0 сбоев</span></div>
+            <div class="svc-list" id="vps-svcs"></div>
+          </div>
+          <div class="surface-box">
+            <div class="box-head"><span class="micro-label">ХАРАКТЕРИСТИКИ</span><span class="sub-note mono" id="vps-ip">—</span></div>
+            <dl class="kv-grid">
+              <div><dt>Hostname</dt><dd id="sp-host" class="mono">—</dd></div>
+              <div><dt>ОС</dt><dd id="sp-os">—</dd></div>
+              <div><dt>Ядро</dt><dd id="sp-kern" class="mono">—</dd></div>
+              <div><dt>CPU</dt><dd id="sp-cpu">—</dd></div>
+              <div><dt>Виртуализация / L3</dt><dd id="sp-virt">—</dd></div>
+              <div><dt>Swap</dt><dd id="ram-swap" class="mono">—</dd></div>
+              <div><dt>Процессы</dt><dd id="sp-procs">—</dd></div>
+              <div><dt>Время UTC</dt><dd id="sp-time" class="mono">—</dd></div>
+            </dl>
+          </div>
+        </div>
+
+        <div class="split-2">
+          <div class="surface-box">
+            <div class="box-head">
+              <span class="micro-label">ТОП ПРОЦЕССОВ</span>
+              <div class="seg" id="proc-sort">
+                <button type="button" class="active" data-s="cpu">CPU</button>
+                <button type="button" data-s="mem">RAM</button>
+              </div>
+            </div>
+            <div class="table-wrap"><table class="data-table"><thead><tr><th>PID</th><th>Имя</th><th class="num">CPU</th><th class="num">RAM</th></tr></thead><tbody id="vps-procs"></tbody></table></div>
+          </div>
+          <div class="surface-box">
+            <div class="box-head"><span class="micro-label">ОТКРЫТЫЕ ПОРТЫ</span><span class="sub-note" id="vps-pcount">0</span></div>
+            <div class="table-wrap"><table class="data-table"><thead><tr><th>Порт</th><th>Сервис</th><th>Доступ</th><th>Адрес</th></tr></thead><tbody id="vps-ports"></tbody></table></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== TAB: SETTINGS ==================== -->
+      <div id="tab-settings" class="view-panel hidden content-flow">
+        <div class="hero-card">
+          <h1 class="hero-title">Параметры <span class="pastel">безопасности</span></h1>
+        </div>
+        <p class="lead-text">Смена логина и пароля администратора, активные сессии и сводка окружения.</p>
+
+        <div class="split-2">
+          <form id="pw-form" class="surface-box form-stack">
+            <span class="micro-label">УЧЁТНАЯ ЗАПИСЬ</span>
+            <label class="field"><span>Текущий пароль</span><input type="password" id="set-cur" required></label>
+            <label class="field"><span>Новый логин</span><input type="text" id="set-user"></label>
+            <label class="field"><span>Новый пароль (мин. 8 символов)</span><input type="password" id="set-pw"></label>
+            <label class="field"><span>Повтори пароль</span><input type="password" id="set-pw2"></label>
+            <div id="pw-msg" class="alert hidden"></div>
+            <div><button type="submit" class="pill-cta sm"><span>Обновить доступ</span><span class="arrow">↗</span></button></div>
+          </form>
+
+          <div class="surface-box">
+            <div class="box-head"><span class="micro-label">СВОДКА</span></div>
+            <dl class="kv-grid">
+              <div><dt>Пользователь</dt><dd id="inf-user" class="mono">—</dd></div>
+              <div><dt>Активных сессий</dt><dd id="inf-sess" class="mono">—</dd></div>
+              <div><dt>Домен</dt><dd id="inf-dom" class="mono">—</dd></div>
+              <div><dt>IPv4</dt><dd id="inf-ip" class="mono">—</dd></div>
+              <div><dt>Диск контейнеров</dt><dd id="inf-disk" class="mono">—</dd></div>
+              <div><dt>Хранилище</dt><dd id="inf-dir" class="mono">—</dd></div>
+              <div><dt>Хэширование</dt><dd>scrypt (16384)</dd></div>
+              <div><dt>Изоляция</dt><dd>user: botdactyl</dd></div>
+            </dl>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Create Server Modal -->
+  <div id="create-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="panel-card modal-card">
+      <div class="box-head">
+        <div>
+          <span class="micro-label">НОВЫЙ КОНТЕЙНЕР</span>
+          <h2>Создать сервер</h2>
+        </div>
+        <button type="button" class="outline-btn sm" id="cm-close">✕</button>
+      </div>
+      <form id="cm-form" class="form-stack">
+        <label class="field"><span>Название</span><input type="text" id="cm-name" placeholder="My Bot" required></label>
+        <label class="field"><span>Описание (опционально)</span><input type="text" id="cm-desc" placeholder="Назначение проекта"></label>
+        <label class="field"><span>Команда запуска</span><input type="text" id="cm-cmd" class="mono" value="python bot.py" required></label>
+        <label class="field"><span>Git HTTPS URL (опционально)</span><input type="url" id="cm-git" placeholder="https://github.com/user/repo.git"></label>
+        <label class="chk"><input type="checkbox" id="cm-auto" checked><span>Автоперезапуск при падении</span></label>
+        <div id="cm-err" class="alert alert-err hidden"></div>
+        <div class="inline-actions end">
+          <button type="button" class="outline-btn" id="cm-cancel">Отмена</button>
+          <button type="submit" class="pill-cta sm" id="cm-submit"><span>Создать</span><span class="arrow">↗</span></button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+  <script src="/instances.js"></script>
+</body>
+</html>
