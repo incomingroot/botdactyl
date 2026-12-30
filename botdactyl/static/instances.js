@@ -4,7 +4,41 @@
   const $ = B.$;
   const el = B.el;
 
-  const S = { list: [], id: null, cur: null, sub: "console", poll: null, logSSE: null, lines: [], filter: "", level: "ALL", cwd: "", editPath: null, env: [], pythons: ["/usr/bin/python3"], templates: [] };
+  const S = { list: [], id: null, cur: null, sub: "console", poll: null, logSSE: null, lines: [], filter: "", level: "ALL", cwd: "", editPath: null, env: [], pythons: ["/usr/bin/python3"], templates: [], instRange: "24h" };
+
+  async function loadInstHistory() {
+    if (!S.id) return;
+    const c = $("ch-inst");
+    if (!c || !c.parentElement) return;
+    let pts = [];
+    try {
+      const r = await B.api(`/api/instances/${S.id}/history?range=${encodeURIComponent(S.instRange)}`);
+      pts = r.points || [];
+    } catch { return; }
+    const w = c.parentElement.clientWidth, h = c.parentElement.clientHeight;
+    if (!w || !h) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+    const ctx = c.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+    const pL = 54, pR = 12, pT = 10, pB = 18, pw = w - pL - pR, ph = h - pT - pB;
+    let maxCpu = 100;
+    for (const p of pts) maxCpu = Math.max(maxCpu, p.cpu || 0);
+    ctx.font = "11px ui-monospace, monospace"; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    for (let i = 0; i <= 2; i++) {
+      const y = pT + ph * (1 - i / 2);
+      ctx.strokeStyle = "rgba(255,255,255,0.065)";
+      ctx.beginPath(); ctx.moveTo(pL, y); ctx.lineTo(pL + pw, y); ctx.stroke();
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--text-3").trim();
+      ctx.fillText(`${Math.round(maxCpu * (i / 2))}%`, pL - 6, y);
+    }
+    if (!pts.length) return;
+    const colA = getComputedStyle(document.documentElement).getPropertyValue("--chart-a").trim();
+    const xAt = (i) => pts.length === 1 ? pL + pw : pL + (i / (pts.length - 1)) * pw;
+    const yAt = (v) => pT + ph * (1 - Math.max(0, Math.min(maxCpu, v)) / maxCpu);
+    ctx.beginPath(); ctx.strokeStyle = colA; ctx.lineWidth = 1.8;
+    pts.forEach((p, i) => i === 0 ? ctx.moveTo(xAt(i), yAt(p.cpu || 0)) : ctx.lineTo(xAt(i), yAt(p.cpu || 0)));
+    ctx.stroke();
+  }
 
   const LEVEL_RX = {
     DEBUG: /\bDEBUG\b/i,
@@ -186,7 +220,7 @@
     for (const k of ["console", "files", "startup", "env", "settings"]) $(`sub-${k}`).classList.toggle("hidden", k !== sub);
     if (S.id) B.setSidebarActive(`#nav-inst-section .nav-item[data-sub="${sub}"]`);
     if (sub !== "console") stopLog();
-    if (sub === "console") startLog();
+    if (sub === "console") { startLog(); setTimeout(loadInstHistory, 40); }
     else if (sub === "files") { $("fm-editor").classList.add("hidden"); $("fm-browser").classList.remove("hidden"); loadDir(S.cwd); }
     else if (sub === "startup") { loadStartupReqs(); loadTasks(); }
     else if (sub === "env") loadEnv();
@@ -383,6 +417,12 @@
   $("srv-subnav").onclick = (e) => { const b = e.target.closest(".it-btn"); if (b) switchSub(b.dataset.sub); };
   $("log-level").onchange = (e) => { S.level = e.target.value; renderConsole(); };
   $("log-filter").oninput = (e) => { S.filter = e.target.value; renderConsole(); };
+  $("inst-range").onclick = (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    S.instRange = b.dataset.r || "24h";
+    for (const x of $("inst-range").querySelectorAll("button")) x.classList.toggle("active", x === b);
+    loadInstHistory();
+  };
   $("log-clear").onclick = async () => { if (!S.id) return; await B.api(`/api/instances/${S.id}/logs/clear`, { method: "POST", json: {} }); S.lines = []; renderConsole(); };
 
   $("fm-new-dir").onclick = async () => {

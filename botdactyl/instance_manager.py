@@ -149,8 +149,9 @@ class InstanceRuntime:
 
 
 class InstanceManager:
-    def __init__(self, db: PanelDB) -> None:
+    def __init__(self, db: PanelDB, on_crash: Any = None) -> None:
         self.db = db
+        self.on_crash = on_crash
         SERVERS_DIR.mkdir(parents=True, exist_ok=True)
         try:
             os.chmod(str(SERVERS_DIR), 0o700)
@@ -162,6 +163,7 @@ class InstanceManager:
         self._sup_thread: threading.Thread | None = None
         self._cached_total_disk = 0
         self._cached_total_disk_ts = 0.0
+        self._last_hist_ts = 0.0
 
         for inst in self.db.list_instances():
             rt = InstanceRuntime(inst["id"])
@@ -411,6 +413,7 @@ class InstanceManager:
                                 rt.systemd_cpu_ns = cns
                                 rt.systemd_cpu_mono = now_m
                         elif act_state == "failed":
+                            prev_st = rt.status
                             rt.status = "crashed"
                             rt.systemd_pid = 0
                             rt.cpu_percent = 0.0
@@ -418,6 +421,11 @@ class InstanceManager:
                             ec = kv.get("ExecMainStatus", "")
                             rt.last_exit_code = int(ec) if ec.lstrip("-").isdigit() else None
                             rt.last_error = f"Юнит завершился с ошибкой (код {rt.last_exit_code})"
+                            if prev_st != "crashed" and self.on_crash:
+                                try:
+                                    self.on_crash(iid, inst["name"], rt.last_error)
+                                except Exception:
+                                    pass
                         else:
                             rt.status = "offline"
                             rt.systemd_pid = 0
@@ -453,6 +461,11 @@ class InstanceManager:
                                 rt.last_error = f"Процесс завершился (код {rc}). Автоперезапуск остановлен."
                                 self.db.update_instance(iid, {"desired_state": "stopped"})
                                 self._sys_log(iid, rt.last_error)
+                            if self.on_crash:
+                                try:
+                                    self.on_crash(iid, inst["name"], rt.last_error)
+                                except Exception:
+                                    pass
                         else:
                             rt.status = "offline"
                 elif inst["desired_state"] == "running" and inst["auto_restart"] and rt.next_restart_at > 0 and now_m >= rt.next_restart_at:
@@ -465,6 +478,15 @@ class InstanceManager:
                         rt.status = "crashed"
                         rt.last_error = str(err)
                         self._sys_log(iid, f"Ошибка запуска: {err}")
+            if (time.time() - self._last_hist_ts) >= 60.0:
+                self._last_hist_ts = time.time()
+                for inst in self.db.list_instances():
+                    iid = inst["id"]
+                    rt = self._get_rt(iid)
+                    try:
+                        self.db.record_instance_metric(iid, self._last_hist_ts, rt.cpu_percent, rt.mem_bytes, rt.disk_bytes)
+                    except Exception:
+                        pass
 
     def _serialize(self, inst: dict[str, Any]) -> dict[str, Any]:
         rt = self._get_rt(inst["id"])

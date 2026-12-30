@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const state = { csrf: "", tab: "servers", hist: [], range: 120, procSort: "cpu", paused: false, sse: null, latest: null, toastTimer: null, charts: {} };
+  const state = { csrf: "", tab: "servers", hist: [], dbHist: [], range: 120, dbRange: "", procSort: "cpu", paused: false, sse: null, latest: null, toastTimer: null, charts: {}, role: "admin" };
 
   function el(tag, cls, txt) {
     const n = document.createElement(tag);
@@ -125,6 +125,7 @@
 
   function showApp(user, csrf, meta = {}) {
     state.csrf = csrf;
+    state.role = meta.role || "admin";
     state.totpEnabled = Boolean(meta.totp_enabled);
     state.mustChangePw = Boolean(meta.must_change_password);
     $("boot-screen").classList.add("hidden");
@@ -132,6 +133,7 @@
     $("app-shell").classList.remove("hidden");
     $("side-user").textContent = user;
     $("set-user").value = user;
+    if ($("users-rbac-box")) $("users-rbac-box").classList.toggle("hidden", state.role !== "admin");
     initCharts();
     if (state.mustChangePw) {
       switchTab("settings");
@@ -200,6 +202,76 @@
     } catch {}
     render2faState();
     loadSecurityLists();
+    loadNotifications();
+    loadBackups();
+  }
+
+  async function loadNotifications() {
+    if (state.role !== "admin") return;
+    try {
+      const c = await api("/api/settings/notifications");
+      $("nt-tg-on").checked = Boolean(c.tg_enabled);
+      $("nt-tg-chat").value = c.tg_chat_id || "";
+      $("nt-tg-tok").value = "";
+      $("nt-tg-tok").placeholder = c.tg_has_token ? "Сохранён (оставьте пустым чтобы не менять)" : "123456:ABC...";
+      $("nt-dc-on").checked = Boolean(c.discord_enabled);
+      $("nt-dc-url").value = "";
+      $("nt-dc-url").placeholder = c.discord_has_webhook ? "Сохранён (оставьте пустым чтобы не менять)" : "https://discord.com/api/webhooks/...";
+      $("nt-disk-thr").value = c.low_disk_threshold_pct || 90;
+      $("nt-on-crash").checked = Boolean(c.notify_on_crash);
+      $("nt-on-disk").checked = Boolean(c.notify_on_low_disk);
+      $("nt-on-upd").checked = Boolean(c.notify_on_update);
+    } catch {}
+  }
+
+  async function loadBackups() {
+    if (state.role !== "admin") return;
+    try {
+      const c = await api("/api/settings/backups");
+      $("bk-on").checked = Boolean(c.backup_enabled);
+      $("bk-interval").value = c.backup_interval_hours || 24;
+      $("bk-keep").value = c.backup_retention_count || 7;
+      $("s3-on").checked = Boolean(c.s3_enabled);
+      $("s3-endpoint").value = c.s3_endpoint || "";
+      $("s3-region").value = c.s3_region || "us-east-1";
+      $("s3-bucket").value = c.s3_bucket || "";
+      $("s3-prefix").value = c.s3_prefix || "botdactyl/";
+      $("s3-ak").value = c.s3_access_key || "";
+      $("s3-sk").value = "";
+      $("s3-sk").placeholder = c.s3_has_secret ? "Сохранён (оставьте пустым)" : "Secret Key";
+    } catch {}
+    try {
+      const r = await api("/api/backups");
+      const tb = $("bk-tbody"); tb.textContent = "";
+      const list = r.backups || [];
+      if (!list.length) {
+        const tr = el("tr"), td = el("td", "sub-note", "Копий пока нет."); td.colSpan = 5; tr.appendChild(td); tb.appendChild(tr); return;
+      }
+      for (const b of list) {
+        const tr = el("tr");
+        const actTd = el("td", "num");
+        const acts = el("span", "inline-actions end");
+        const rb = el("button", "outline-btn warn sm", "Восст."); rb.type = "button";
+        rb.onclick = async () => {
+          if (!confirm("Восстановить базу и файлы ботов из этой копии? Перед восстановлением создастся страховочная копия.")) return;
+          try { const res = await api(`/api/backups/${b.id}/restore`, { method: "POST", json: {} }); toast(res.message || "Восстановлено"); loadBackups(); } catch (e) { toast(e.message, true); }
+        };
+        const del = el("button", "outline-btn danger sm", "✕"); del.type = "button";
+        del.onclick = async () => {
+          if (!confirm("Удалить резервную копию?")) return;
+          try { await api(`/api/backups/${b.id}`, { method: "DELETE" }); loadBackups(); } catch (e) { toast(e.message, true); }
+        };
+        acts.append(rb, del); actTd.appendChild(acts);
+        tr.append(
+          el("td", "mono", new Date(b.ts * 1000).toLocaleString("ru-RU")),
+          el("td", "mono", b.kind),
+          el("td", "mono", fmtBytes(b.size_bytes, 1)),
+          el("td", "mono", b.s3_key ? `S3: ${b.status}` : (b.error || b.status)),
+          actTd
+        );
+        tb.appendChild(tr);
+      }
+    } catch {}
   }
 
   function render2faState() {
@@ -250,6 +322,49 @@
           el("td", "mono", a.ip || "—")
         );
         atb.appendChild(tr);
+      }
+    } catch {}
+    if (state.role === "admin") {
+      try {
+        const ur = await api("/api/users");
+        const utb = $("users-tbody"); utb.textContent = "";
+        for (const u of ur.users || []) {
+          const tr = el("tr");
+          const actTd = el("td", "num");
+          const del = el("button", "outline-btn danger sm", "✕"); del.type = "button";
+          del.onclick = async () => {
+            if (!confirm(`Удалить пользователя ${u.username}?`)) return;
+            try { await api(`/api/users/${u.id}`, { method: "DELETE" }); loadSecurityLists(); } catch (e) { toast(e.message, true); }
+          };
+          actTd.appendChild(del);
+          tr.append(
+            el("td", "mono", u.username),
+            el("td", "mono", u.role),
+            el("td", "mono", (u.allowed_instances || []).join(", ") || (u.role === "admin" ? "все" : "—")),
+            actTd
+          );
+          utb.appendChild(tr);
+        }
+      } catch {}
+    }
+    try {
+      const trResp = await api("/api/tokens");
+      const ttb = $("tokens-tbody"); ttb.textContent = "";
+      for (const t of trResp.tokens || []) {
+        const tr = el("tr");
+        const actTd = el("td", "num");
+        const del = el("button", "outline-btn danger sm", "✕"); del.type = "button";
+        del.onclick = async () => {
+          try { await api(`/api/tokens/${t.id}`, { method: "DELETE" }); loadSecurityLists(); } catch (e) { toast(e.message, true); }
+        };
+        actTd.appendChild(del);
+        tr.append(
+          el("td", "", t.name),
+          el("td", "mono", `${t.prefix}…`),
+          el("td", "mono", (t.scopes || []).join(", ")),
+          actTd
+        );
+        ttb.appendChild(tr);
       }
     } catch {}
   }
@@ -420,7 +535,7 @@
   }
 
   function drawCharts() {
-    const pts = state.hist.slice(-state.range);
+    const pts = state.dbRange ? state.dbHist : state.hist.slice(-state.range);
     for (const ch of Object.values(state.charts)) {
       const c = ch.c;
       if (!c || !c.parentElement) continue;
@@ -533,7 +648,21 @@
 
   $("vps-pause").onclick = () => { state.paused = !state.paused; $("vps-pause").textContent = state.paused ? "Продолжить" : "Пауза"; };
   $("vps-refresh").onclick = () => { fetchVps(); toast("Метрики обновлены"); };
-  $("vps-range").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; state.range = Number(b.dataset.n); for (const x of $("vps-range").querySelectorAll("button")) x.classList.toggle("active", x === b); drawCharts(); };
+  $("vps-range").onclick = async (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    for (const x of $("vps-range").querySelectorAll("button")) x.classList.toggle("active", x === b);
+    if (b.dataset.r) {
+      state.dbRange = b.dataset.r;
+      try {
+        const res = await api(`/api/vps/history?range=${encodeURIComponent(state.dbRange)}`);
+        state.dbHist = res.points || [];
+      } catch { state.dbHist = []; }
+    } else {
+      state.dbRange = "";
+      state.range = Number(b.dataset.n);
+    }
+    drawCharts();
+  };
   $("proc-sort").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; state.procSort = b.dataset.s; for (const x of $("proc-sort").querySelectorAll("button")) x.classList.toggle("active", x === b); renderProcs(); };
   $("pw-form").onsubmit = async (e) => {
     e.preventDefault(); const m = $("pw-msg"); m.classList.add("hidden");
@@ -589,6 +718,87 @@
       toast(`Завершено сессий: ${r.revoked}`);
       loadSecurityLists();
     } catch (e) { toast(e.message, true); }
+  };
+  $("btn-usr-create").onclick = async () => {
+    try {
+      const bots = $("usr-bots").value.split(",").map((x) => x.trim()).filter(Boolean);
+      await api("/api/users", { method: "POST", json: { username: $("usr-name").value.trim(), password: $("usr-pw").value, role: $("usr-role").value, allowed_instances: bots } });
+      $("usr-name").value = $("usr-pw").value = $("usr-bots").value = "";
+      toast("Пользователь создан"); loadSecurityLists();
+    } catch (e) { toast(e.message, true); }
+  };
+  $("btn-tok-create").onclick = async () => {
+    try {
+      const scopes = Array.from($("tok-scopes").querySelectorAll("input:checked")).map((el) => el.value);
+      const r = await api("/api/tokens", { method: "POST", json: { name: $("tok-name").value.trim(), scopes, ttl_days: Number($("tok-days").value || 0) } });
+      const box = $("tok-created-box");
+      box.textContent = `Токен (сохраните сейчас): ${r.token}`;
+      box.classList.remove("hidden");
+      $("tok-name").value = "";
+      loadSecurityLists();
+    } catch (e) { toast(e.message, true); }
+  };
+  $("btn-nt-save").onclick = async () => {
+    const m = $("nt-msg"); m.classList.add("hidden");
+    try {
+      const tok = $("nt-tg-tok").value.trim();
+      const wh = $("nt-dc-url").value.trim();
+      await api("/api/settings/notifications", {
+        method: "PUT",
+        json: {
+          tg_enabled: $("nt-tg-on").checked,
+          tg_chat_id: $("nt-tg-chat").value.trim(),
+          tg_bot_token: tok,
+          keep_tg_token: !tok,
+          discord_enabled: $("nt-dc-on").checked,
+          discord_webhook: wh,
+          keep_discord_webhook: !wh,
+          low_disk_threshold_pct: Number($("nt-disk-thr").value || 90),
+          notify_on_crash: $("nt-on-crash").checked,
+          notify_on_low_disk: $("nt-on-disk").checked,
+          notify_on_update: $("nt-on-upd").checked,
+        },
+      });
+      m.className = "alert alert-ok"; m.textContent = "Уведомления сохранены"; m.classList.remove("hidden");
+      loadNotifications();
+    } catch (e) { m.className = "alert alert-err"; m.textContent = e.message; m.classList.remove("hidden"); }
+  };
+  $("btn-nt-test").onclick = async () => {
+    const m = $("nt-msg"); m.classList.add("hidden");
+    try {
+      const r = await api("/api/settings/notifications/test", { method: "POST", json: {} });
+      m.className = "alert alert-ok";
+      m.textContent = JSON.stringify(r.results || {});
+      m.classList.remove("hidden");
+    } catch (e) { m.className = "alert alert-err"; m.textContent = e.message; m.classList.remove("hidden"); }
+  };
+  $("btn-bk-save").onclick = async () => {
+    const m = $("bk-msg"); m.classList.add("hidden");
+    try {
+      const sk = $("s3-sk").value.trim();
+      await api("/api/settings/backups", {
+        method: "PUT",
+        json: {
+          backup_enabled: $("bk-on").checked,
+          backup_interval_hours: Number($("bk-interval").value || 24),
+          backup_retention_count: Number($("bk-keep").value || 7),
+          s3_enabled: $("s3-on").checked,
+          s3_endpoint: $("s3-endpoint").value.trim(),
+          s3_region: $("s3-region").value.trim() || "us-east-1",
+          s3_bucket: $("s3-bucket").value.trim(),
+          s3_prefix: $("s3-prefix").value.trim() || "botdactyl/",
+          s3_access_key: $("s3-ak").value.trim(),
+          s3_secret_key: sk,
+          keep_s3_secret: !sk,
+        },
+      });
+      m.className = "alert alert-ok"; m.textContent = "Параметры бэкапов сохранены"; m.classList.remove("hidden");
+      loadBackups();
+    } catch (e) { m.className = "alert alert-err"; m.textContent = e.message; m.classList.remove("hidden"); }
+  };
+  $("btn-bk-now").onclick = async () => {
+    const btn = $("btn-bk-now"); btn.disabled = true;
+    try { await api("/api/backups", { method: "POST", json: {} }); toast("Бэкап создан"); loadBackups(); } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
   };
 
   $("settings-subnav").addEventListener("click", (e) => {

@@ -192,12 +192,72 @@ def _m4_down(conn: sqlite3.Connection) -> None:
     conn.execute("DROP TABLE IF EXISTS instance_secrets")
 
 
+def _m5_up(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS vps_metrics_history (
+            ts REAL PRIMARY KEY,
+            cpu REAL NOT NULL,
+            ram REAL NOT NULL,
+            disk_pct REAL NOT NULL,
+            rx_bps REAL NOT NULL,
+            tx_bps REAL NOT NULL,
+            disk_read_bps REAL NOT NULL,
+            disk_write_bps REAL NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS instance_metrics_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            instance_id TEXT NOT NULL,
+            ts REAL NOT NULL,
+            cpu REAL NOT NULL,
+            mem_bytes INTEGER NOT NULL,
+            disk_bytes INTEGER NOT NULL,
+            FOREIGN KEY (instance_id) REFERENCES instances(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_inst_hist ON instance_metrics_history(instance_id, ts);
+
+        CREATE TABLE IF NOT EXISTS backups (
+            id TEXT PRIMARY KEY,
+            ts REAL NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'manual',
+            path TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            s3_key TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'ok',
+            error TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS api_tokens (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            prefix TEXT NOT NULL,
+            user_id INTEGER NOT NULL,
+            scopes_json TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            last_used_at REAL NOT NULL DEFAULT 0,
+            expires_at REAL NOT NULL DEFAULT 0,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+        """
+    )
+
+
+def _m5_down(conn: sqlite3.Connection) -> None:
+    conn.execute("DROP TABLE IF EXISTS api_tokens")
+    conn.execute("DROP TABLE IF EXISTS backups")
+    conn.execute("DROP TABLE IF EXISTS instance_metrics_history")
+    conn.execute("DROP TABLE IF EXISTS vps_metrics_history")
+
+
 # Ordered (version, name, up_fn, down_fn)
 MIGRATIONS: list[tuple[int, str, MigrationFn, MigrationFn]] = [
     (1, "baseline_core_tables", _m1_up, _m1_down),
     (2, "panel_settings_table", _m2_up, _m2_down),
     (3, "security_2fa_audit_isolation_meta", _m3_up, _m3_down),
     (4, "instance_secrets_and_scheduler", _m4_up, _m4_down),
+    (5, "metrics_backups_api_tokens", _m5_up, _m5_down),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

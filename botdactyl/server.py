@@ -22,8 +22,17 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from backups import (
+    BackupScheduler,
+    create_backup,
+    get_backup_settings,
+    restore_backup,
+    save_backup_settings,
+)
 from bot_templates import BOT_TEMPLATES
 from instance_manager import InstanceManager, MAX_UPLOAD_BYTES, list_installed_pythons
+from notifications import NotificationManager
+from openapi import build_openapi_spec
 from panel_db import DATA_DIR, PanelDB, RateLimiter, SESSION_TTL_SECONDS
 from scheduler import TaskScheduler
 from security import (
@@ -378,6 +387,7 @@ class MetricsCollector:
         self._users = 0
         self._hist: collections.deque[dict[str, Any]] = collections.deque(maxlen=HISTORY_MAXLEN)
         self._latest: dict[str, Any] = {}
+        self._last_persist_ts = 0.0
         time.sleep(0.5)
         self._collect()
 
@@ -459,6 +469,22 @@ class MetricsCollector:
             self._latest = snap
             self._ver += 1
             self._cond.notify_all()
+        if (nt - self._last_persist_ts) >= 60.0:
+            self._last_persist_ts = nt
+            try:
+                panel_db.record_vps_metric(nt, cpu_pct, mem["percent"], pm["percent"], rx, tx, dr, dw)
+            except Exception:
+                pass
+            try:
+                cfg = notifier.get_config(masked=True)
+                if pm["percent"] >= cfg["low_disk_threshold_pct"]:
+                    notifier.notify(
+                        "low_disk",
+                        "low_disk:/",
+                        f"⚠ BotDactyl ({PUBLIC_DOMAIN}): мало места на диске / — занято {pm['percent']:.1f}% (порог {cfg['low_disk_threshold_pct']}%).",
+                    )
+            except Exception:
+                pass
 
     def get_full(self) -> tuple[int, dict[str, Any]]:
         with self._lock:
@@ -477,6 +503,8 @@ collector: MetricsCollector
 panel_db: PanelDB
 mgr: InstanceManager
 scheduler: TaskScheduler
+notifier: NotificationManager
+backup_sched: BackupScheduler
 login_limiter = RateLimiter(max_attempts=8, window_sec=300.0)
 sse_sem = threading.Semaphore(MAX_SSE_CLIENTS)
 
@@ -574,6 +602,44 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return s
 
+    def _require_admin(self, s: dict[str, Any]) -> bool:
+        if (s.get("role") or "admin") != "admin":
+            self._json({"error": "Требуются права администратора"}, HTTPStatus.FORBIDDEN)
+            return False
+        return True
+
+    def _require_inst(self, s: dict[str, Any], inst_id: str, need_write: bool = False) -> dict[str, Any] | None:
+        inst = panel_db.get_instance(inst_id)
+        if not inst:
+            self._json({"error": "Контейнер не найден"}, HTTPStatus.NOT_FOUND)
+            return None
+        if not panel_db.can_access_instance(s, inst):
+            self._json({"error": "Нет доступа к этому контейнеру"}, HTTPStatus.FORBIDDEN)
+            return None
+        if need_write and (s.get("role") or "admin") == "viewer":
+            self._json({"error": "Роль наблюдателя (viewer) не позволяет менять контейнеры"}, HTTPStatus.FORBIDDEN)
+            return None
+        return inst
+
+    def _auth_v1(self, required_scope: str) -> dict[str, Any] | None:
+        hdr = self.headers.get("Authorization", "")
+        if not hdr.startswith("Bearer "):
+            self._json({"error": "Missing Bearer token"}, HTTPStatus.UNAUTHORIZED)
+            return None
+        tok = panel_db.authenticate_api_token(hdr[7:].strip())
+        if not tok:
+            self._json({"error": "Invalid or expired API token"}, HTTPStatus.UNAUTHORIZED)
+            return None
+        if required_scope not in (tok.get("scopes") or []):
+            self._json({"error": f"Token lacks scope: {required_scope}"}, HTTPStatus.FORBIDDEN)
+            return None
+        return tok
+
+    @staticmethod
+    def _parse_range_sec(raw: str) -> float:
+        mapping = {"1h": 3600.0, "6h": 21600.0, "24h": 86400.0, "7d": 7 * 86400.0}
+        return mapping.get((raw or "24h").strip().lower(), 86400.0)
+
     def _exec(self, fn: Any) -> None:
         try:
             res = fn()
@@ -670,6 +736,10 @@ class Handler(BaseHTTPRequestHandler):
         path, qs = parsed.path, parse_qs(parsed.query)
         if path == "/api/health":
             self._json({"status": "ok"}); return
+        if path == "/api/v1/openapi.json":
+            self._json(build_openapi_spec(read_current_version(BASE_DIR))); return
+        if path.startswith("/api/v1/"):
+            self._handle_v1_get(path, qs); return
         if path in STATIC_FILES:
             fn, ct = STATIC_FILES[path]
             fp = (STATIC_DIR / fn).resolve()
@@ -700,10 +770,15 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"sessions": panel_db.list_sessions(s["user_id"], s["token_hash"])})
             return
         if path == "/api/security/audit":
+            if not self._require_admin(s):
+                return
             self._json({"entries": panel_db.list_audit_logs(150)})
             return
         if path == "/api/vps/metrics":
             self._json(collector.get_full()[1])
+        elif path == "/api/vps/history":
+            rng = (qs.get("range") or ["24h"])[0]
+            self._json({"range": rng, "points": panel_db.get_vps_history(self._parse_range_sec(rng))})
         elif path == "/api/vps/stream":
             self._sse_metrics()
         elif path == "/api/templates":
@@ -719,7 +794,42 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/pythons":
             self._json({"pythons": list_installed_pythons()})
         elif path == "/api/instances":
-            self._json({"instances": mgr.list_instances(), "summary": mgr.get_summary()})
+            raw_list = panel_db.list_instances()
+            visible_ids = {i["id"] for i in raw_list if panel_db.can_access_instance(s, i)}
+            items = [x for x in mgr.list_instances() if x["id"] in visible_ids]
+            running = sum(1 for x in items if x["status"] == "running")
+            crashed = sum(1 for x in items if x["status"] == "crashed")
+            self._json({
+                "instances": items,
+                "summary": {
+                    "total": len(items),
+                    "running": running,
+                    "offline": len(items) - running - crashed,
+                    "crashed": crashed,
+                    "ram_bytes": sum(x["mem_bytes"] for x in items),
+                    "cpu_percent": round(sum(x["cpu_percent"] for x in items), 1),
+                    "disk_bytes": sum(x["disk_bytes"] for x in items),
+                },
+            })
+        elif path == "/api/users":
+            if not self._require_admin(s):
+                return
+            self._json({"users": panel_db.list_users()})
+        elif path == "/api/tokens":
+            uid_filter = None if s.get("role") == "admin" else s["user_id"]
+            self._json({"tokens": panel_db.list_api_tokens(uid_filter), "scopes": list(PanelDB.VALID_SCOPES)})
+        elif path == "/api/settings/notifications":
+            if not self._require_admin(s):
+                return
+            self._json(notifier.get_config(masked=True))
+        elif path == "/api/settings/backups":
+            if not self._require_admin(s):
+                return
+            self._json(get_backup_settings(panel_db, masked=True))
+        elif path == "/api/backups":
+            if not self._require_admin(s):
+                return
+            self._json({"backups": panel_db.list_backups()})
         elif path == "/api/settings/summary":
             self._json({
                 "username": s["username"],
@@ -765,31 +875,53 @@ class Handler(BaseHTTPRequestHandler):
         else:
             m = re.fullmatch(r"/api/instances/([a-z0-9]+)", path)
             if m:
+                if not self._require_inst(s, m.group(1)):
+                    return
                 d = mgr.get_instance(m.group(1))
                 self._json(d) if d else self._json({"error": "Не найдено"}, HTTPStatus.NOT_FOUND)
                 return
+            m = re.fullmatch(r"/api/instances/([a-z0-9]+)/history", path)
+            if m:
+                if not self._require_inst(s, m.group(1)):
+                    return
+                rng = (qs.get("range") or ["24h"])[0]
+                self._json({"range": rng, "points": panel_db.get_instance_history(m.group(1), self._parse_range_sec(rng))}); return
             m = re.fullmatch(r"/api/instances/([a-z0-9]+)/files", path)
             if m:
+                if not self._require_inst(s, m.group(1)):
+                    return
                 self._exec(lambda: mgr.list_dir(m.group(1), unquote((qs.get("dir") or [""])[0]))); return
             m = re.fullmatch(r"/api/instances/([a-z0-9]+)/file", path)
             if m:
+                if not self._require_inst(s, m.group(1)):
+                    return
                 self._exec(lambda: mgr.read_file(m.group(1), unquote((qs.get("path") or [""])[0]))); return
             m = re.fullmatch(r"/api/instances/([a-z0-9]+)/env", path)
             if m:
+                if not self._require_inst(s, m.group(1)):
+                    return
                 self._exec(lambda: mgr.get_env(m.group(1))); return
             m = re.fullmatch(r"/api/instances/([a-z0-9]+)/logs", path)
             if m:
+                if not self._require_inst(s, m.group(1)):
+                    return
                 t = (qs.get("tail") or ["250"])[0]
                 lvl = (qs.get("level") or ["ALL"])[0]
                 self._exec(lambda: mgr.get_logs(m.group(1), int(t) if t.isdigit() else 250, lvl)); return
             m = re.fullmatch(r"/api/instances/([a-z0-9]+)/tasks", path)
             if m:
+                if not self._require_inst(s, m.group(1)):
+                    return
                 self._exec(lambda: {"tasks": panel_db.list_scheduled_tasks(m.group(1))}); return
             m = re.fullmatch(r"/api/instances/([a-z0-9]+)/logs/stream", path)
             if m:
+                if not self._require_inst(s, m.group(1)):
+                    return
                 self._sse_logs(m.group(1)); return
             m = re.fullmatch(r"/api/instances/([a-z0-9]+)/logs/download", path)
             if m:
+                if not self._require_inst(s, m.group(1)):
+                    return
                 try:
                     self._bytes(mgr.download_log(m.group(1)), "text/plain; charset=utf-8", filename=f"server-{m.group(1)}.log")
                 except KeyError:
@@ -800,6 +932,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         path, qs = parsed.path, parse_qs(parsed.query)
+        if path.startswith("/api/v1/"):
+            self._handle_v1_post(path); return
         m_wh = re.fullmatch(r"/api/webhooks/git/([a-z0-9]{6,20})", path)
         if m_wh:
             iid = m_wh.group(1)
@@ -904,6 +1038,8 @@ class Handler(BaseHTTPRequestHandler):
                 return {"ok": True, "message": msg}
             self._exec(act); return
         if path == "/api/settings/system/check-updates":
+            if not self._require_admin(s):
+                return
             def act():
                 cur_ver = read_current_version(BASE_DIR)
                 repo = get_configured_repo()
@@ -920,9 +1056,17 @@ class Handler(BaseHTTPRequestHandler):
                 if new_etag:
                     panel_db.set_setting("update_etag", new_etag)
                 panel_db.set_setting("update_cache_json", json.dumps(res, ensure_ascii=False))
+                if res.get("status") == "update_available":
+                    notifier.notify(
+                        "update",
+                        f"update:{res.get('latest_version')}",
+                        f"⬆ BotDactyl ({PUBLIC_DOMAIN}): доступно обновление v{res.get('latest_version')} (установлена v{cur_ver}).",
+                    )
                 return res
             self._exec(act); return
         if path == "/api/settings/system/install-update":
+            if not self._require_admin(s):
+                return
             def act():
                 # Strictly ignore any body parameters — root updater reads config.env itself
                 cache_raw = panel_db.get_setting("update_cache_json", "")
@@ -936,44 +1080,92 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Новой версии для установки не найдено")
                 return trigger_update_request(DATA_DIR, s["username"])
             self._exec(act); return
-        if path == "/api/instances":
-            self._exec(lambda: mgr.create_instance(self._read_json(), owner_id=s["user_id"])); return
-        if path == "/api/instances/bulk":
+        if path == "/api/settings/notifications/test":
+            if not self._require_admin(s):
+                return
+            self._json({"results": notifier.dispatch_now(f"🔔 BotDactyl ({PUBLIC_DOMAIN}): тестовое уведомление.")}); return
+        if path == "/api/backups":
+            if not self._require_admin(s):
+                return
+            self._exec(lambda: (panel_db.log_audit(s["user_id"], s["username"], "backup.created", "", self._ip()), create_backup(panel_db, DATA_DIR, kind="manual", upload_s3=True))[1]); return
+        m_br = re.fullmatch(r"/api/backups/([a-f0-9]{12})/restore", path)
+        if m_br:
+            if not self._require_admin(s):
+                return
+            self._exec(lambda: (panel_db.log_audit(s["user_id"], s["username"], "backup.restored", m_br.group(1), self._ip()), restore_backup(panel_db, DATA_DIR, m_br.group(1)))[1]); return
+        if path == "/api/users":
+            if not self._require_admin(s):
+                return
             def act():
                 b = self._read_json()
-                res = mgr.bulk_action(str(b.get("action", "")))
+                u = panel_db.create_user(str(b.get("username", "")), str(b.get("password", "")), str(b.get("role", "operator")), b.get("allowed_instances") or [])
+                panel_db.log_audit(s["user_id"], s["username"], "user.created", u["username"], self._ip(), u["role"])
+                return u
+            self._exec(act); return
+        if path == "/api/tokens":
+            def act():
+                b = self._read_json()
+                allowed_scopes = b.get("scopes") or []
+                if s.get("role") != "admin":
+                    allowed_scopes = [sc for sc in allowed_scopes if not sc.startswith("backups:")]
+                if s.get("role") == "viewer":
+                    allowed_scopes = [sc for sc in allowed_scopes if sc.endswith(":read")]
+                tok = panel_db.create_api_token(s["user_id"], str(b.get("name", "API token")), allowed_scopes, int(b.get("ttl_days") or 0))
+                panel_db.log_audit(s["user_id"], s["username"], "api_token.created", tok["name"], self._ip())
+                return tok
+            self._exec(act); return
+        if path == "/api/instances":
+            if s.get("role") == "viewer":
+                self._json({"error": "Недостаточно прав"}, HTTPStatus.FORBIDDEN); return
+            self._exec(lambda: mgr.create_instance(self._read_json(), owner_id=s["user_id"])); return
+        if path == "/api/instances/bulk":
+            if s.get("role") == "viewer":
+                self._json({"error": "Недостаточно прав"}, HTTPStatus.FORBIDDEN); return
+            def act():
+                b = self._read_json()
+                allowed = None if s.get("role") == "admin" else {i["id"] for i in panel_db.list_instances() if panel_db.can_access_instance(s, i)}
+                res = mgr.bulk_action(str(b.get("action", "")), allowed_ids=allowed)
                 panel_db.log_audit(s["user_id"], s["username"], f"instance.{res['action']}", "", self._ip(), f"count={len(res['affected'])}")
                 return res
             self._exec(act); return
 
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)/clone-bot", path)
         if m:
+            if not self._require_inst(s, m.group(1), need_write=True):
+                return
             self._exec(lambda: mgr.clone_instance(m.group(1), str(self._read_json().get("name", "")), owner_id=s["user_id"])); return
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)/git/deploy", path)
         if m:
+            if not self._require_inst(s, m.group(1), need_write=True):
+                return
             self._exec(lambda: mgr.git_deploy(m.group(1), str(self._read_json().get("branch", "")).strip() or None)); return
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)/git/rollback", path)
         if m:
+            if not self._require_inst(s, m.group(1), need_write=True):
+                return
             self._exec(lambda: mgr.git_rollback(m.group(1))); return
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)/tasks", path)
         if m:
-            def act():
-                iid = m.group(1)
-                if not panel_db.get_instance(iid):
-                    raise KeyError("Контейнер не найден")
-                return panel_db.create_scheduled_task(iid, self._read_json())
-            self._exec(act); return
+            if not self._require_inst(s, m.group(1), need_write=True):
+                return
+            self._exec(lambda: panel_db.create_scheduled_task(m.group(1), self._read_json())); return
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)/upload", path)
         if m:
+            if not self._require_inst(s, m.group(1), need_write=True):
+                return
             rel = unquote((qs.get("path") or [""])[0])
             self._exec(lambda: mgr.upload_raw_file(m.group(1), rel, self._read_body(MAX_UPLOAD_BYTES))); return
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)/upload-zip", path)
         if m:
+            if not self._require_inst(s, m.group(1), need_write=True):
+                return
             dest = unquote((qs.get("dir") or [""])[0])
             self._exec(lambda: mgr.extract_zip_bytes(m.group(1), self._read_body(MAX_UPLOAD_BYTES), dest)); return
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)/(start|stop|kill|restart|mkdir|rename|clone|packages|venv-reset|logs/clear)", path)
         if m:
             iid, act = m.group(1), m.group(2)
+            if not self._require_inst(s, iid, need_write=True):
+                return
             if act == "start": self._exec(lambda: mgr.start_instance(iid))
             elif act == "stop": self._exec(lambda: mgr.stop_instance(iid, force=False))
             elif act == "kill": self._exec(lambda: mgr.stop_instance(iid, force=True))
@@ -988,10 +1180,13 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
     def do_PUT(self) -> None:
-        if not self._auth(csrf=True):
+        s = self._auth(csrf=True)
+        if not s:
             return
         path = urlparse(self.path).path
         if path == "/api/settings/general":
+            if not self._require_admin(s):
+                return
             def act():
                 b = self._read_json()
                 name = str(b.get("panel_name", "BotDactyl")).strip()[:48] or "BotDactyl"
@@ -1006,31 +1201,90 @@ class Handler(BaseHTTPRequestHandler):
                 panel_db.set_setting("timezone", tz)
                 return {"panel_name": name, "language": lang, "timezone": tz}
             self._exec(act); return
+        if path == "/api/settings/notifications":
+            if not self._require_admin(s):
+                return
+            self._exec(lambda: notifier.save_config(self._read_json())); return
+        if path == "/api/settings/backups":
+            if not self._require_admin(s):
+                return
+            self._exec(lambda: save_backup_settings(panel_db, self._read_json())); return
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)/file", path)
         if m:
+            if not self._require_inst(s, m.group(1), need_write=True):
+                return
             self._exec(lambda: (b := self._read_json(), mgr.write_file(m.group(1), str(b.get("path", "")), str(b.get("content", ""))))[1]); return
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)/env", path)
         if m:
+            if not self._require_inst(s, m.group(1), need_write=True):
+                return
             self._exec(lambda: mgr.save_env(m.group(1), self._read_json().get("items", []))); return
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)/git", path)
         if m:
+            if not self._require_inst(s, m.group(1), need_write=True):
+                return
             self._exec(lambda: (b := self._read_json(), mgr.set_git_config(m.group(1), str(b.get("git_url", "")), str(b.get("git_branch", "main")), bool(b.get("rotate_secret", False))))[1]); return
         self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
     def do_PATCH(self) -> None:
-        if not self._auth(csrf=True):
+        path = urlparse(self.path).path
+        if path.startswith("/api/v1/"):
+            self._handle_v1_patch(path); return
+        s = self._auth(csrf=True)
+        if not s:
             return
-        m = re.fullmatch(r"/api/instances/([a-z0-9]+)", urlparse(self.path).path)
+        m_u = re.fullmatch(r"/api/users/([0-9]+)", path)
+        if m_u:
+            if not self._require_admin(s):
+                return
+            def act():
+                b = self._read_json()
+                return panel_db.update_user(
+                    int(m_u.group(1)),
+                    role=str(b["role"]) if "role" in b else None,
+                    allowed_instances=b.get("allowed_instances") if "allowed_instances" in b else None,
+                    new_password=str(b["new_password"]) if b.get("new_password") else None,
+                )
+            self._exec(act); return
+        m = re.fullmatch(r"/api/instances/([a-z0-9]+)", path)
         if m:
+            if not self._require_inst(s, m.group(1), need_write=True):
+                return
             self._exec(lambda: mgr.update_instance(m.group(1), self._read_json())); return
         self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
     def do_DELETE(self) -> None:
+        parsed = urlparse(self.path)
+        path, qs = parsed.path, parse_qs(parsed.query)
+        if path.startswith("/api/v1/"):
+            self._handle_v1_delete(path); return
         s = self._auth(csrf=True)
         if not s:
             return
-        parsed = urlparse(self.path)
-        path, qs = parsed.path, parse_qs(parsed.query)
+        m_u = re.fullmatch(r"/api/users/([0-9]+)", path)
+        if m_u:
+            if not self._require_admin(s):
+                return
+            self._exec(lambda: (panel_db.delete_user(int(m_u.group(1))), {"ok": True})[1]); return
+        m_tk = re.fullmatch(r"/api/tokens/([a-f0-9]{12})", path)
+        if m_tk:
+            uid_f = None if s.get("role") == "admin" else s["user_id"]
+            self._json({"ok": panel_db.revoke_api_token(m_tk.group(1), uid_f)}); return
+        m_bk = re.fullmatch(r"/api/backups/([a-f0-9]{12})", path)
+        if m_bk:
+            if not self._require_admin(s):
+                return
+            def act():
+                item = panel_db.get_backup(m_bk.group(1))
+                if not item:
+                    raise KeyError("Копия не найдена")
+                broot = (DATA_DIR / "backups").resolve()
+                p = Path(item["path"]).resolve()
+                if broot in p.parents and p.is_file():
+                    p.unlink()
+                panel_db.delete_backup_row(item["id"])
+                return {"ok": True}
+            self._exec(act); return
         m = re.fullmatch(r"/api/auth/sessions/([a-f0-9]{12,64})", path)
         if m:
             ok = panel_db.revoke_session_prefix(s["user_id"], m.group(1))
@@ -1042,18 +1296,102 @@ class Handler(BaseHTTPRequestHandler):
             return
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)", path)
         if m:
+            if not self._require_inst(s, m.group(1), need_write=True):
+                return
             self._exec(lambda: (mgr.delete_instance(m.group(1)), {"ok": True})[1]); return
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)/file", path)
         if m:
+            if not self._require_inst(s, m.group(1), need_write=True):
+                return
             self._exec(lambda: (mgr.delete_entry(m.group(1), unquote((qs.get("path") or [""])[0])), {"ok": True})[1]); return
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)/tasks/([0-9]+)", path)
         if m:
+            if not self._require_inst(s, m.group(1), need_write=True):
+                return
             self._exec(lambda: {"ok": panel_db.delete_scheduled_task(m.group(1), int(m.group(2)))}); return
+        self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+
+    # Scoped REST API v1 (Bearer token)
+    def _handle_v1_get(self, path: str, qs: dict[str, list[str]]) -> None:
+        if path == "/api/v1/vps":
+            if not self._auth_v1("vps:read"):
+                return
+            self._json(collector.get_full()[1]); return
+        if path == "/api/v1/instances":
+            tok = self._auth_v1("instances:read")
+            if not tok:
+                return
+            raw_list = panel_db.list_instances()
+            vis = {i["id"] for i in raw_list if panel_db.can_access_instance(tok, i)}
+            self._json({"instances": [x for x in mgr.list_instances() if x["id"] in vis]}); return
+        if path == "/api/v1/backups":
+            tok = self._auth_v1("backups:read")
+            if not tok or not self._require_admin(tok):
+                return
+            self._json({"backups": panel_db.list_backups()}); return
+        m = re.fullmatch(r"/api/v1/instances/([a-z0-9]+)", path)
+        if m:
+            tok = self._auth_v1("instances:read")
+            if not tok or not self._require_inst(tok, m.group(1)):
+                return
+            self._json(mgr.get_instance(m.group(1))); return
+        m = re.fullmatch(r"/api/v1/instances/([a-z0-9]+)/logs", path)
+        if m:
+            tok = self._auth_v1("instances:read")
+            if not tok or not self._require_inst(tok, m.group(1)):
+                return
+            t = (qs.get("tail") or ["200"])[0]
+            lvl = (qs.get("level") or ["ALL"])[0]
+            self._exec(lambda: mgr.get_logs(m.group(1), int(t) if t.isdigit() else 200, lvl)); return
+        self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+
+    def _handle_v1_post(self, path: str) -> None:
+        if path == "/api/v1/instances":
+            tok = self._auth_v1("instances:write")
+            if not tok:
+                return
+            if tok.get("role") == "viewer":
+                self._json({"error": "Forbidden for viewer"}, HTTPStatus.FORBIDDEN); return
+            self._exec(lambda: mgr.create_instance(self._read_json(), owner_id=tok["user_id"])); return
+        if path == "/api/v1/backups":
+            tok = self._auth_v1("backups:write")
+            if not tok or not self._require_admin(tok):
+                return
+            self._exec(lambda: create_backup(panel_db, DATA_DIR, kind="api", upload_s3=True)); return
+        m = re.fullmatch(r"/api/v1/instances/([a-z0-9]+)/(start|stop|restart|kill)", path)
+        if m:
+            tok = self._auth_v1("instances:control")
+            if not tok or not self._require_inst(tok, m.group(1), need_write=True):
+                return
+            iid, act = m.group(1), m.group(2)
+            if act == "start": self._exec(lambda: mgr.start_instance(iid))
+            elif act == "stop": self._exec(lambda: mgr.stop_instance(iid, force=False))
+            elif act == "kill": self._exec(lambda: mgr.stop_instance(iid, force=True))
+            elif act == "restart": self._exec(lambda: mgr.restart_instance(iid))
+            return
+        self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+
+    def _handle_v1_patch(self, path: str) -> None:
+        m = re.fullmatch(r"/api/v1/instances/([a-z0-9]+)", path)
+        if m:
+            tok = self._auth_v1("instances:write")
+            if not tok or not self._require_inst(tok, m.group(1), need_write=True):
+                return
+            self._exec(lambda: mgr.update_instance(m.group(1), self._read_json())); return
+        self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+
+    def _handle_v1_delete(self, path: str) -> None:
+        m = re.fullmatch(r"/api/v1/instances/([a-z0-9]+)", path)
+        if m:
+            tok = self._auth_v1("instances:write")
+            if not tok or not self._require_inst(tok, m.group(1), need_write=True):
+                return
+            self._exec(lambda: (mgr.delete_instance(m.group(1)), {"ok": True})[1]); return
         self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
 
 def main() -> None:
-    global collector, panel_db, mgr, scheduler
+    global collector, panel_db, mgr, scheduler, notifier, backup_sched
     panel_db = PanelDB()
     if not panel_db.has_users():
         u = os.environ.get("BOTDACTYL_INIT_USER", "admin")
@@ -1066,17 +1404,28 @@ def main() -> None:
         except OSError:
             pass
 
+    notifier = NotificationManager(panel_db)
     collector = MetricsCollector()
     collector.start()
-    mgr = InstanceManager(panel_db)
+    mgr = InstanceManager(
+        panel_db,
+        on_crash=lambda iid, name, reason: notifier.notify(
+            "crash",
+            f"crash:{iid}",
+            f"🔴 BotDactyl ({PUBLIC_DOMAIN}): бот «{name}» ({iid}) упал — {reason}",
+        ),
+    )
     mgr.start_supervisor()
     scheduler = TaskScheduler(panel_db, mgr.run_scheduled_task)
     scheduler.start()
+    backup_sched = BackupScheduler(panel_db, DATA_DIR)
+    backup_sched.start()
 
     httpd = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
     httpd.daemon_threads = True
 
     def stop_sig(_s: int, _f: Any) -> None:
+        backup_sched.stop()
         scheduler.stop()
         collector.stop()
         mgr.shutdown()
@@ -1087,6 +1436,7 @@ def main() -> None:
     try:
         httpd.serve_forever()
     finally:
+        backup_sched.stop()
         scheduler.stop()
         collector.stop()
         mgr.shutdown()

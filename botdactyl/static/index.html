@@ -235,6 +235,16 @@
               </div>
               <pre id="console-out" class="console mono"></pre>
             </div>
+            <div class="surface-box" style="margin-top:16px;">
+              <div class="box-head">
+                <span class="micro-label">ИСТОРИЯ РЕСУРСОВ БОТА (CPU / RAM)</span>
+                <div class="seg" id="inst-range">
+                  <button type="button" class="active" data-r="24h">24 ч</button>
+                  <button type="button" data-r="7d">7 д</button>
+                </div>
+              </div>
+              <div class="chart-wrap sm"><canvas id="ch-inst"></canvas></div>
+            </div>
           </section>
 
           <!-- Files -->
@@ -442,6 +452,8 @@
               <button type="button" data-n="30">1 мин</button>
               <button type="button" data-n="60">2 мин</button>
               <button type="button" class="active" data-n="120">4 мин</button>
+              <button type="button" data-r="24h">24 ч</button>
+              <button type="button" data-r="7d">7 д</button>
             </div>
           </div>
           <div class="chart-wrap"><canvas id="ch-cpu"></canvas></div>
@@ -610,6 +622,57 @@
             </dl>
           </div>
 
+          <div class="surface-box" id="users-rbac-box">
+            <div class="box-head"><span class="micro-label">ПОЛЬЗОВАТЕЛИ И РОЛИ (RBAC)</span></div>
+            <div class="split-2">
+              <label class="field"><span>Логин</span><input type="text" id="usr-name" placeholder="operator1"></label>
+              <label class="field"><span>Пароль (мин. 8)</span><input type="password" id="usr-pw"></label>
+              <label class="field">
+                <span>Роль</span>
+                <select id="usr-role">
+                  <option value="operator">operator (управление своими ботами)</option>
+                  <option value="viewer">viewer (только просмотр)</option>
+                  <option value="admin">admin (полный доступ)</option>
+                </select>
+              </label>
+              <label class="field"><span>ID ботов (через запятую)</span><input type="text" id="usr-bots" class="mono" placeholder="a1b2c3d4e5f6"></label>
+            </div>
+            <div style="margin:12px 0;"><button type="button" class="outline-btn accent sm" id="btn-usr-create">+ Добавить пользователя</button></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Логин</th><th>Роль</th><th>Доступ к ботам</th><th class="num">Действие</th></tr></thead>
+                <tbody id="users-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="surface-box">
+            <div class="box-head">
+              <span class="micro-label">REST API v1 ТОКЕНЫ</span>
+              <a class="outline-btn sm" href="/api/v1/openapi.json" target="_blank" rel="noopener">OpenAPI JSON ↗</a>
+            </div>
+            <div class="split-2">
+              <label class="field"><span>Название токена</span><input type="text" id="tok-name" placeholder="CI deploy"></label>
+              <label class="field"><span>Срок (дней, 0 = бессрочно)</span><input type="number" id="tok-days" min="0" max="365" value="0"></label>
+            </div>
+            <div class="inline-actions wrap" style="margin:10px 0;" id="tok-scopes">
+              <label class="chk"><input type="checkbox" value="instances:read" checked><span>instances:read</span></label>
+              <label class="chk"><input type="checkbox" value="instances:control"><span>instances:control</span></label>
+              <label class="chk"><input type="checkbox" value="instances:write"><span>instances:write</span></label>
+              <label class="chk"><input type="checkbox" value="vps:read"><span>vps:read</span></label>
+              <label class="chk"><input type="checkbox" value="backups:read"><span>backups:read</span></label>
+              <label class="chk"><input type="checkbox" value="backups:write"><span>backups:write</span></label>
+            </div>
+            <div id="tok-created-box" class="alert alert-ok mono hidden"></div>
+            <div style="margin:10px 0;"><button type="button" class="outline-btn accent sm" id="btn-tok-create">+ Выпустить токен</button></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Имя</th><th>Префикс</th><th>Права</th><th class="num">Отозвать</th></tr></thead>
+                <tbody id="tokens-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
           <div class="surface-box">
             <div class="box-head"><span class="micro-label">ЖУРНАЛ АУДИТА</span></div>
             <div class="table-wrap">
@@ -625,15 +688,66 @@
         <section id="setsub-notifications" class="sub-panel hidden">
           <div class="surface-box form-stack">
             <span class="micro-label">УВЕДОМЛЕНИЯ (TELEGRAM И DISCORD)</span>
-            <p class="sub-note">Настройка алертов о падении ботов, нехватке места на диске и доступных обновлениях будет подключена на этапе 5.</p>
+            <div class="split-2">
+              <div class="form-stack">
+                <label class="chk"><input type="checkbox" id="nt-tg-on"><span>Включить Telegram</span></label>
+                <label class="field"><span>Bot Token</span><input type="password" id="nt-tg-tok" class="mono" placeholder="Оставьте пустым, чтобы сохранить текущий"></label>
+                <label class="field"><span>Chat ID</span><input type="text" id="nt-tg-chat" class="mono" placeholder="123456789"></label>
+              </div>
+              <div class="form-stack">
+                <label class="chk"><input type="checkbox" id="nt-dc-on"><span>Включить Discord Webhook</span></label>
+                <label class="field"><span>Webhook URL (https://discord.com/api/webhooks/...)</span><input type="password" id="nt-dc-url" class="mono" placeholder="Оставьте пустым, чтобы сохранить текущий"></label>
+                <label class="field"><span>Порог заполнения диска (%)</span><input type="number" id="nt-disk-thr" min="50" max="99" value="90"></label>
+              </div>
+            </div>
+            <div class="inline-actions wrap">
+              <label class="chk"><input type="checkbox" id="nt-on-crash" checked><span>Падение бота</span></label>
+              <label class="chk"><input type="checkbox" id="nt-on-disk" checked><span>Мало места на диске</span></label>
+              <label class="chk"><input type="checkbox" id="nt-on-upd" checked><span>Доступно обновление</span></label>
+            </div>
+            <div id="nt-msg" class="alert hidden"></div>
+            <div class="inline-actions wrap">
+              <button type="button" class="pill-cta sm" id="btn-nt-save"><span>Сохранить уведомления</span><span class="arrow">↗</span></button>
+              <button type="button" class="outline-btn accent sm" id="btn-nt-test">Отправить тест</button>
+            </div>
           </div>
         </section>
 
         <!-- Settings: Backups -->
         <section id="setsub-backups" class="sub-panel hidden">
           <div class="surface-box form-stack">
-            <span class="micro-label">РЕЗЕРВНЫЕ КОПИИ</span>
-            <p class="sub-note">Расписание, восстановление из панели, политика хранения копий и выгрузка в S3-совместимое хранилище будут подключены на этапе 5.</p>
+            <div class="box-head">
+              <span class="micro-label">РЕЗЕРВНЫЕ КОПИИ И S3</span>
+              <button type="button" class="outline-btn accent sm" id="btn-bk-now">Создать бэкап сейчас</button>
+            </div>
+            <div class="split-2">
+              <div class="form-stack">
+                <label class="chk"><input type="checkbox" id="bk-on"><span>Автоматические бэкапы по расписанию</span></label>
+                <label class="field"><span>Интервал (часов)</span><input type="number" id="bk-interval" min="1" max="168" value="24"></label>
+                <label class="field"><span>Хранить последних копий</span><input type="number" id="bk-keep" min="1" max="100" value="7"></label>
+              </div>
+              <div class="form-stack">
+                <label class="chk"><input type="checkbox" id="s3-on"><span>Выгружать в S3-совместимое хранилище</span></label>
+                <label class="field"><span>S3 Endpoint URL</span><input type="url" id="s3-endpoint" class="mono" placeholder="https://s3.example.com"></label>
+                <div class="split-2">
+                  <label class="field"><span>Region</span><input type="text" id="s3-region" class="mono" value="us-east-1"></label>
+                  <label class="field"><span>Bucket</span><input type="text" id="s3-bucket" class="mono" placeholder="botdactyl-backups"></label>
+                </div>
+                <label class="field"><span>Префикс</span><input type="text" id="s3-prefix" class="mono" value="botdactyl/"></label>
+                <div class="split-2">
+                  <label class="field"><span>Access Key</span><input type="text" id="s3-ak" class="mono"></label>
+                  <label class="field"><span>Secret Key</span><input type="password" id="s3-sk" class="mono" placeholder="Оставьте пустым, чтобы сохранить"></label>
+                </div>
+              </div>
+            </div>
+            <div id="bk-msg" class="alert hidden"></div>
+            <div><button type="button" class="pill-cta sm" id="btn-bk-save"><span>Сохранить параметры бэкапов</span><span class="arrow">↗</span></button></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Дата</th><th>Тип</th><th>Размер</th><th>Статус / S3</th><th class="num">Действия</th></tr></thead>
+                <tbody id="bk-tbody"></tbody>
+              </table>
+            </div>
           </div>
         </section>
 
