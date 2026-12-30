@@ -4,19 +4,31 @@
   const $ = B.$;
   const el = B.el;
 
-  const S = { list: [], id: null, cur: null, sub: "console", poll: null, logSSE: null, lines: [], filter: "", level: "ALL", cwd: "", editPath: null, env: [], pythons: ["/usr/bin/python3"], templates: [], instRange: "24h", reqSeq: 0 };
+  const S = { list: [], id: null, cur: null, sub: "console", poll: null, logSSE: null, lines: [], filter: "", level: "ALL", cwd: "", entries: [], fileQuery: "", editPath: null, env: [], pythons: ["/usr/bin/python3"], templates: [], instRange: "24h", reqSeq: 0, srvQuery: "", srvStatus: "all" };
 
-  const editor = new window.BDCodeEditor({
-    textarea: $("ed-area"),
-    highlight: $("ed-highlight"),
-    gutter: $("ed-gutter"),
-    activeLine: $("ed-active-line"),
-    langBadge: $("ed-lang"),
-    cursorInfo: $("ed-cursor"),
-    sizeInfo: $("ed-size"),
-    dirtyDot: $("ed-dirty"),
-    onSave: () => saveFile(),
-  });
+  // Safe wrapper so missing editor.js never crashes the Servers / File Manager UI
+  const editor = (typeof window.BDCodeEditor === "function")
+    ? new window.BDCodeEditor({
+        textarea: $("ed-area"),
+        highlight: $("ed-highlight"),
+        gutter: $("ed-gutter"),
+        activeLine: $("ed-active-line"),
+        langBadge: $("ed-lang"),
+        cursorInfo: $("ed-cursor"),
+        sizeInfo: $("ed-size"),
+        dirtyDot: $("ed-dirty"),
+        onSave: () => saveFile(),
+      })
+    : {
+        dirty: false,
+        setDocument(_p, c) { $("ed-area").value = c || ""; $("ed-area").style.color = "#e4e3ec"; },
+        markSaved() { this.dirty = false; },
+        setDirty(f) { this.dirty = Boolean(f); },
+        getValue() { return $("ed-area").value; },
+      };
+
+  B.getInstances = () => S.list;
+  B.openInstanceById = (id, sub = "console") => openInstance(id, sub);
 
   function confirmDiscardEditor() {
     if (!S.editPath || !editor.dirty) return true;
@@ -172,7 +184,17 @@
     wrap.textContent = "";
     if (!S.list.length) { wrap.classList.add("hidden"); empty.classList.remove("hidden"); return; }
     empty.classList.add("hidden"); wrap.classList.remove("hidden");
-    for (const s of S.list) {
+    const q = S.srvQuery.trim().toLowerCase();
+    const filtered = S.list.filter((s) => {
+      if (S.srvStatus !== "all" && s.status !== S.srvStatus) return false;
+      if (q && !`${s.name} ${s.id} ${s.startup_cmd}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    if (!filtered.length) {
+      wrap.appendChild(el("p", "sub-note", "Нет контейнеров по выбранному фильтру."));
+      return;
+    }
+    for (const s of filtered) {
       const [lbl, dotCls] = stInfo(s.status);
       const row = el("div", "srv-row");
       row.appendChild(el("i", `s-dot ${dotCls}`));
@@ -181,13 +203,25 @@
       const c1 = el("div", "srv-stat srv-hide-md"); c1.append(el("small", "", "CPU"), el("span", "mono", `${s.cpu_percent.toFixed(1)}%`));
       const c2 = el("div", "srv-stat srv-hide-md"); c2.append(el("small", "", "RAM"), el("span", "mono", B.fmtBytes(s.mem_bytes, 1)));
       const c3 = el("div", "srv-stat srv-hide-md"); c3.append(el("small", "", "Диск"), el("span", "mono", B.fmtBytes(s.disk_bytes, 1)));
-      row.append(t, c1, c2, c3, el("span", "srv-stat", lbl));
-      row.onclick = () => openInstance(s.id);
+      const acts = el("div", "srv-row-actions");
+      const filesBtn = el("button", "outline-btn sm srv-hide-md", "Files");
+      filesBtn.type = "button";
+      filesBtn.onclick = (e) => { e.stopPropagation(); openInstance(s.id, "files"); };
+      const isRun = s.status === "running" || s.status === "starting";
+      const qBtn = el("button", `outline-btn sm ${isRun ? "warn" : "accent"}`, isRun ? "Stop" : "Start");
+      qBtn.type = "button";
+      qBtn.onclick = async (e) => {
+        e.stopPropagation();
+        try { await B.api(`/api/instances/${s.id}/${isRun ? "stop" : "start"}`, { method: "POST", json: {} }); refresh(); } catch (err) { B.toast(err.message, true); }
+      };
+      acts.append(el("span", "srv-stat", lbl), filesBtn, qBtn);
+      row.append(t, c1, c2, c3, acts);
+      row.onclick = () => openInstance(s.id, "console");
       wrap.appendChild(row);
     }
   }
 
-  async function openInstance(id) {
+  async function openInstance(id, targetSub = "console") {
     if (!confirmDiscardEditor()) return;
     const seq = ++S.reqSeq;
     stopLog();
@@ -220,7 +254,7 @@
       $("git-wh-secret-box").classList.add("hidden");
       $("is-name").value = inst.name;
       $("is-desc").value = inst.description || "";
-      switchSub("console");
+      switchSub(targetSub);
     } catch (e) { B.toast(e.message, true); }
   }
 
@@ -280,7 +314,12 @@
     if (S.id) B.setSidebarActive(`#nav-inst-section .nav-item[data-sub="${sub}"]`);
     if (sub !== "console") stopLog();
     if (sub === "console") { startLog(); setTimeout(loadInstHistory, 40); }
-    else if (sub === "files") { $("fm-editor").classList.add("hidden"); $("fm-browser").classList.remove("hidden"); loadDir(S.cwd); }
+    else if (sub === "files") {
+      $("fm-editor").classList.add("hidden");
+      $("fm-binary").classList.add("hidden");
+      $("fm-browser").classList.remove("hidden");
+      loadDir(S.cwd);
+    }
     else if (sub === "startup") { loadStartupReqs(); loadTasks(); }
     else if (sub === "env") loadEnv();
   }
@@ -320,12 +359,92 @@
     es.onerror = () => { $("log-dot").className = "s-dot err"; $("log-state").textContent = "Разрыв"; };
   }
 
-  // File Manager
+  // File Manager (fast row-click, search, drag-and-drop, binary safety, download)
+  function fileBadge(e) {
+    if (e.is_dir) return ["DIR", "dir"];
+    const ext = (e.ext || "").toLowerCase();
+    if (ext === "py" || ext === "pyw") return ["PY", "py"];
+    if (["js", "mjs", "ts", "jsx", "tsx"].includes(ext)) return [ext.toUpperCase().slice(0, 3), "py"];
+    if (["json", "yml", "yaml", "toml", "ini", "cfg"].includes(ext) || e.name.toLowerCase() === ".env") return [ext ? ext.toUpperCase().slice(0, 4) : "ENV", "cfg"];
+    if (["zip", "tar", "gz", "png", "jpg", "jpeg", "webp", "db", "sqlite", "sqlite3", "pyc"].includes(ext)) return [(ext || "BIN").toUpperCase().slice(0, 4), "bin"];
+    return [(ext || "TXT").toUpperCase().slice(0, 4), ""];
+  }
+  function fmtMtime(ts) {
+    if (!ts) return "—";
+    const dt = new Date(ts * 1000);
+    return dt.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" }) + " " + dt.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  }
+  function showFmErr(msg) {
+    const box = $("fm-err");
+    if (!msg) { box.classList.add("hidden"); box.textContent = ""; return; }
+    box.textContent = msg;
+    box.classList.remove("hidden");
+  }
+  function renderFilesTable() {
+    const tb = $("fm-tbody"); tb.textContent = "";
+    const q = S.fileQuery.trim().toLowerCase();
+    if (S.cwd && !q) {
+      const up = S.cwd.includes("/") ? S.cwd.slice(0, S.cwd.lastIndexOf("/")) : "";
+      const tr = el("tr", "fm-row"), td = el("td");
+      td.colSpan = 4;
+      const wrap = el("span", "fm-link mono");
+      wrap.append(el("span", "fm-type dir", ".."), document.createTextNode("Назад"));
+      td.appendChild(wrap); tr.appendChild(td);
+      tr.onclick = () => loadDir(up);
+      tb.appendChild(tr);
+    }
+    const items = S.entries.filter((e) => !q || e.name.toLowerCase().includes(q));
+    $("fm-empty-quick").classList.toggle("hidden", S.entries.length > 0 || Boolean(q));
+    if (!items.length) {
+      const tr = el("tr"), td = el("td", "sub-note", q ? "По запросу ничего не найдено." : "Папка пуста.");
+      td.colSpan = 4; tr.appendChild(td); tb.appendChild(tr); return;
+    }
+    for (const e of items) {
+      const tr = el("tr", "fm-row");
+      const [tag, tagCls] = fileBadge(e);
+      const nameTd = el("td");
+      const inner = el("span", "fm-link mono");
+      inner.append(el("span", `fm-type ${tagCls}`, tag), document.createTextNode(e.name));
+      nameTd.appendChild(inner);
+      const timeTd = el("td", "num mono fm-hide-sm sub-note", fmtMtime(e.mtime));
+      const sizeTd = el("td", "num mono", e.is_dir ? "—" : B.fmtBytes(e.size, 0));
+      const actTd = el("td", "num");
+      const acts = el("span", "inline-actions end");
+      if (!e.is_dir) {
+        const dl = el("a", "outline-btn sm", "↓");
+        dl.title = "Скачать";
+        dl.href = `/api/instances/${S.id}/file/download?path=${encodeURIComponent(e.path)}`;
+        dl.onclick = (ev) => ev.stopPropagation();
+        acts.appendChild(dl);
+      }
+      const ren = el("button", "outline-btn sm", "Имя"); ren.type = "button";
+      ren.onclick = async (ev) => {
+        ev.stopPropagation();
+        const nn = prompt("Новое имя (относительно /app):", e.path);
+        if (!nn || nn === e.path) return;
+        try { await B.api(`/api/instances/${S.id}/rename`, { method: "POST", json: { old_path: e.path, new_path: nn.trim() } }); loadDir(S.cwd); } catch (err) { showFmErr(err.message); }
+      };
+      const del = el("button", "outline-btn danger sm", "✕"); del.type = "button";
+      del.onclick = async (ev) => {
+        ev.stopPropagation();
+        if (!confirm(`Удалить ${e.path}?`)) return;
+        try { await B.api(`/api/instances/${S.id}/file?path=${encodeURIComponent(e.path)}`, { method: "DELETE" }); loadDir(S.cwd); } catch (err) { showFmErr(err.message); }
+      };
+      acts.append(ren, del); actTd.appendChild(acts);
+      tr.append(nameTd, timeTd, sizeTd, actTd);
+      tr.onclick = () => e.is_dir ? loadDir(e.path) : openFile(e.path);
+      tb.appendChild(tr);
+    }
+  }
   async function loadDir(dir = "") {
-    if (!S.id) return;
+    const reqId = S.id;
+    if (!reqId) return;
+    showFmErr("");
     try {
-      const r = await B.api(`/api/instances/${S.id}/files?dir=${encodeURIComponent(dir)}`);
+      const r = await B.api(`/api/instances/${reqId}/files?dir=${encodeURIComponent(dir)}`);
+      if (S.id !== reqId) return;
       S.cwd = r.cwd || "";
+      S.entries = r.entries || [];
       const cb = $("fm-crumbs"); cb.textContent = "";
       const rootBtn = el("button", "crumb", "/app"); rootBtn.type = "button"; rootBtn.onclick = () => loadDir(""); cb.appendChild(rootBtn);
       if (S.cwd) {
@@ -337,49 +456,49 @@
           const b = el("button", "crumb", seg); b.type = "button"; b.onclick = () => loadDir(target); cb.appendChild(b);
         }
       }
-      const tb = $("fm-tbody"); tb.textContent = "";
-      if (S.cwd) {
-        const up = S.cwd.includes("/") ? S.cwd.slice(0, S.cwd.lastIndexOf("/")) : "";
-        const tr = el("tr"), td = el("td"), btn = el("button", "fm-link mono", "..");
-        btn.type = "button"; btn.onclick = () => loadDir(up); td.colSpan = 3; td.appendChild(btn); tr.appendChild(td); tb.appendChild(tr);
-      }
-      if (!r.entries.length) {
-        const tr = el("tr"), td = el("td", "sub-note", "Папка пуста — создай файл, загрузи ZIP или клонируй Git."); td.colSpan = 3; tr.appendChild(td); tb.appendChild(tr); return;
-      }
-      for (const e of r.entries) {
-        const tr = el("tr");
-        const nameTd = el("td");
-        const link = el("button", "fm-link mono", `${e.is_dir ? "▸" : "·"} ${e.name}`); link.type = "button";
-        link.onclick = () => e.is_dir ? loadDir(e.path) : openFile(e.path);
-        nameTd.appendChild(link);
-        const sizeTd = el("td", "num mono", e.is_dir ? "—" : B.fmtBytes(e.size, 0));
-        const actTd = el("td", "num");
-        const acts = el("span", "inline-actions end");
-        const ren = el("button", "outline-btn sm", "Имя"); ren.type = "button";
-        ren.onclick = async () => {
-          const nn = prompt("Новое имя (относительно /app):", e.path);
-          if (!nn || nn === e.path) return;
-          try { await B.api(`/api/instances/${S.id}/rename`, { method: "POST", json: { old_path: e.path, new_path: nn.trim() } }); loadDir(S.cwd); } catch (err) { B.toast(err.message, true); }
-        };
-        const del = el("button", "outline-btn danger sm", "✕"); del.type = "button";
-        del.onclick = async () => {
-          if (!confirm(`Удалить ${e.path}?`)) return;
-          try { await B.api(`/api/instances/${S.id}/file?path=${encodeURIComponent(e.path)}`, { method: "DELETE" }); loadDir(S.cwd); } catch (err) { B.toast(err.message, true); }
-        };
-        acts.append(ren, del); actTd.appendChild(acts);
-        tr.append(nameTd, sizeTd, actTd); tb.appendChild(tr);
-      }
-    } catch (e) { B.toast(e.message, true); }
+      renderFilesTable();
+    } catch (e) { showFmErr(e.message || "Не удалось открыть каталог"); }
   }
   async function openFile(rel) {
+    showFmErr("");
     try {
       const r = await B.api(`/api/instances/${S.id}/file?path=${encodeURIComponent(rel)}`);
+      const dlUrl = `/api/instances/${S.id}/file/download?path=${encodeURIComponent(r.path)}`;
+      if (r.is_binary) {
+        $("bin-path").textContent = r.path;
+        $("bin-dl").href = dlUrl;
+        $("bin-note").textContent = r.too_large
+          ? `Файл слишком большой для редактора (${B.fmtBytes(r.size || 0, 1)}, лимит 512 КБ). Скачай его для локального просмотра.`
+          : `Бинарный файл (${B.fmtBytes(r.size || 0, 1)}) — скачай его, чтобы открыть локально.`;
+        $("fm-browser").classList.add("hidden");
+        $("fm-editor").classList.add("hidden");
+        $("fm-binary").classList.remove("hidden");
+        return;
+      }
       S.editPath = r.path;
       $("ed-path").textContent = r.path;
-      $("fm-browser").classList.add("hidden"); $("fm-editor").classList.remove("hidden");
+      $("ed-dl").href = dlUrl;
+      $("fm-browser").classList.add("hidden");
+      $("fm-binary").classList.add("hidden");
+      $("fm-editor").classList.remove("hidden");
       editor.setDocument(r.path, r.content || "");
       $("ed-area").focus();
-    } catch (e) { B.toast(e.message, true); }
+    } catch (e) { showFmErr(e.message || "Не удалось открыть файл"); }
+  }
+  async function uploadFileObj(f) {
+    if (!f || !S.id) return;
+    showFmErr("");
+    try {
+      if (f.name.toLowerCase().endsWith(".zip")) {
+        const r = await B.api(`/api/instances/${S.id}/upload-zip?dir=${encodeURIComponent(S.cwd)}`, { method: "POST", headers: { "Content-Type": "application/zip" }, body: f });
+        B.toast(`Распаковано: ${r.extracted}`);
+      } else {
+        const p = S.cwd ? `${S.cwd}/${f.name}` : f.name;
+        await B.api(`/api/instances/${S.id}/upload?path=${encodeURIComponent(p)}`, { method: "POST", body: f });
+        B.toast(`Загружен: ${f.name}`);
+      }
+      loadDir(S.cwd);
+    } catch (err) { showFmErr(err.message); }
   }
   async function saveFile() {
     if (!S.id || !S.editPath) return;
@@ -466,6 +585,19 @@
     try { const r = await B.api("/api/instances/bulk", { method: "POST", json: { action: "stop_all" } }); B.toast(`Остановлено: ${r.affected.length}`); refresh(); } catch (e) { B.toast(e.message, true); }
   };
   $("btn-srv-refresh").onclick = () => { refresh(); B.toast("Обновлено"); };
+  $("srv-search").oninput = (e) => { S.srvQuery = e.target.value; renderList(); };
+  $("srv-status-filter").onclick = (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    S.srvStatus = b.dataset.st || "all";
+    for (const x of $("srv-status-filter").querySelectorAll("button")) x.classList.toggle("active", x === b);
+    renderList();
+  };
+  $("log-wrap").onchange = (e) => $("console-out").classList.toggle("nowrap", !e.target.checked);
+  $("log-copy").onclick = async () => {
+    const txt = Array.from($("console-out").querySelectorAll(".log-line")).map((n) => n.textContent).join("\n");
+    if (!txt) { B.toast("Лог пуст"); return; }
+    try { await navigator.clipboard.writeText(txt); B.toast("Логи скопированы"); } catch { B.toast("Не удалось скопировать", true); }
+  };
   $("btn-open-create").onclick = openCreate;
   $("cm-close").onclick = $("cm-cancel").onclick = closeCreate;
   $("create-modal").onclick = (e) => { if (e.target === $("create-modal")) closeCreate(); };
@@ -505,27 +637,48 @@
   };
   $("log-clear").onclick = async () => { if (!S.id) return; await B.api(`/api/instances/${S.id}/logs/clear`, { method: "POST", json: {} }); S.lines = []; renderConsole(); };
 
+  $("fm-search").oninput = (e) => { S.fileQuery = e.target.value; renderFilesTable(); };
+  $("fm-refresh").onclick = () => { loadDir(S.cwd); B.toast("Файлы обновлены"); };
   $("fm-new-dir").onclick = async () => {
     const n = prompt("Имя папки:"); if (!n || !n.trim()) return;
-    try { await B.api(`/api/instances/${S.id}/mkdir`, { method: "POST", json: { path: S.cwd ? `${S.cwd}/${n.trim()}` : n.trim() } }); loadDir(S.cwd); } catch (e) { B.toast(e.message, true); }
+    try { await B.api(`/api/instances/${S.id}/mkdir`, { method: "POST", json: { path: S.cwd ? `${S.cwd}/${n.trim()}` : n.trim() } }); loadDir(S.cwd); } catch (e) { showFmErr(e.message); }
   };
   $("fm-new-file").onclick = async () => {
-    const n = prompt("Имя файла (например bot.py):"); if (!n || !n.trim()) return;
+    const n = prompt("Имя файла (например bot.py):", "bot.py"); if (!n || !n.trim()) return;
     const p = S.cwd ? `${S.cwd}/${n.trim()}` : n.trim();
-    try { await B.api(`/api/instances/${S.id}/file`, { method: "PUT", json: { path: p, content: "" } }); openFile(p); } catch (e) { B.toast(e.message, true); }
+    try { await B.api(`/api/instances/${S.id}/file`, { method: "PUT", json: { path: p, content: "" } }); openFile(p); } catch (e) { showFmErr(e.message); }
+  };
+  $("fm-mk-bot").onclick = async () => {
+    const p = S.cwd ? `${S.cwd}/bot.py` : "bot.py";
+    try { await B.api(`/api/instances/${S.id}/file`, { method: "PUT", json: { path: p, content: "print('BotDactyl ready')\n" } }); openFile(p); } catch (e) { showFmErr(e.message); }
+  };
+  $("fm-mk-reqs").onclick = async () => {
+    const p = S.cwd ? `${S.cwd}/requirements.txt` : "requirements.txt";
+    try { await B.api(`/api/instances/${S.id}/file`, { method: "PUT", json: { path: p, content: "aiogram>=3.13,<4\n" } }); openFile(p); } catch (e) { showFmErr(e.message); }
   };
   $("fm-upload-file").onchange = async (e) => {
-    const f = e.target.files?.[0]; e.target.value = ""; if (!f || !S.id) return;
-    const p = S.cwd ? `${S.cwd}/${f.name}` : f.name;
-    try { await B.api(`/api/instances/${S.id}/upload?path=${encodeURIComponent(p)}`, { method: "POST", body: f }); B.toast(`Загружен: ${f.name}`); loadDir(S.cwd); } catch (err) { B.toast(err.message, true); }
+    const f = e.target.files?.[0]; e.target.value = "";
+    if (f) await uploadFileObj(f);
   };
   $("fm-upload-zip").onchange = async (e) => {
-    const f = e.target.files?.[0]; e.target.value = ""; if (!f || !S.id) return;
-    try { const r = await B.api(`/api/instances/${S.id}/upload-zip?dir=${encodeURIComponent(S.cwd)}`, { method: "POST", headers: { "Content-Type": "application/zip" }, body: f }); B.toast(`Распаковано: ${r.extracted}`); loadDir(S.cwd); } catch (err) { B.toast(err.message, true); }
+    const f = e.target.files?.[0]; e.target.value = "";
+    if (f) await uploadFileObj(f);
   };
+  const dz = $("fm-browser");
+  const hint = $("fm-drop-hint");
+  let dragDepth = 0;
+  dz.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; dz.classList.add("drag-over"); hint.classList.remove("hidden"); });
+  dz.addEventListener("dragover", (e) => { e.preventDefault(); });
+  dz.addEventListener("dragleave", () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) { dz.classList.remove("drag-over"); hint.classList.add("hidden"); } });
+  dz.addEventListener("drop", async (e) => {
+    e.preventDefault(); dragDepth = 0; dz.classList.remove("drag-over"); hint.classList.add("hidden");
+    const files = Array.from(e.dataTransfer?.files || []);
+    for (const f of files) await uploadFileObj(f);
+  });
+  $("bin-back").onclick = () => { $("fm-binary").classList.add("hidden"); $("fm-browser").classList.remove("hidden"); loadDir(S.cwd); };
   $("fm-git-btn").onclick = async () => {
     const url = prompt("Публичный Git HTTPS URL:"); if (!url || !url.trim()) return;
-    try { const r = await B.api(`/api/instances/${S.id}/clone`, { method: "POST", json: { git_url: url.trim() } }); B.toast(`Склонировано файлов: ${r.copied}`); loadDir(S.cwd); } catch (err) { B.toast(err.message, true); }
+    try { const r = await B.api(`/api/instances/${S.id}/clone`, { method: "POST", json: { git_url: url.trim() } }); B.toast(`Склонировано файлов: ${r.copied}`); loadDir(S.cwd); } catch (err) { showFmErr(err.message); }
   };
   $("ed-back").onclick = () => {
     if (!confirmDiscardEditor()) return;

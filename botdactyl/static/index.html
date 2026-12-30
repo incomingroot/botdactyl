@@ -56,7 +56,10 @@
     <aside class="sidebar">
       <!-- Block 1: Metadata Card -->
       <div class="side-card meta-card">
-        <div class="micro-label">О СЕРВЕРЕ</div>
+        <div class="meta-head-row">
+          <div class="micro-label">О СЕРВЕРЕ</div>
+          <button type="button" class="kbd-trigger mono" id="btn-cmdk" title="Быстрый переход (Ctrl+K)">Ctrl+K</button>
+        </div>
         <dl class="meta-rows">
           <div>
             <dt>Хост</dt>
@@ -69,6 +72,13 @@
           <div>
             <dt>Аптайм</dt>
             <dd id="side-uptime">—</dd>
+          </div>
+          <div>
+            <dt>Версия</dt>
+            <dd class="operator-row">
+              <button type="button" class="ver-pill mono" id="side-ver" title="Открыть раздел обновлений">v—</button>
+              <span class="sub-note" id="side-role">admin</span>
+            </dd>
           </div>
           <div>
             <dt>Оператор</dt>
@@ -168,6 +178,16 @@
             </div>
           </div>
 
+          <div class="srv-toolbar">
+            <input type="search" class="slim-input wide" id="srv-search" placeholder="Поиск контейнера по имени или ID…">
+            <div class="seg" id="srv-status-filter">
+              <button type="button" class="active" data-st="all">Все</button>
+              <button type="button" data-st="running">Online</button>
+              <button type="button" data-st="offline">Offline</button>
+              <button type="button" data-st="crashed">Сбои</button>
+            </div>
+          </div>
+
           <div id="srv-list" class="surface-box list-box hidden"></div>
 
           <div id="srv-empty" class="surface-box empty-box">
@@ -228,7 +248,9 @@
                     <option value="DEBUG">DEBUG</option>
                   </select>
                   <input type="search" class="slim-input" id="log-filter" placeholder="Фильтр…">
+                  <label class="chk"><input type="checkbox" id="log-wrap" checked><span>Перенос</span></label>
                   <label class="chk"><input type="checkbox" id="log-auto" checked><span>Авто</span></label>
+                  <button type="button" class="outline-btn sm" id="log-copy">Копировать</button>
                   <a class="outline-btn sm" id="log-dl" href="#" download>Скачать</a>
                   <button type="button" class="outline-btn sm" id="log-clear">Очистить</button>
                 </div>
@@ -249,23 +271,44 @@
 
           <!-- Files -->
           <section id="sub-files" class="sub-panel hidden">
-            <div id="fm-browser" class="surface-box">
+            <div id="fm-browser" class="surface-box fm-dropzone">
+              <div class="fm-drop-hint hidden" id="fm-drop-hint">Отпусти файл или .zip для загрузки в текущую папку</div>
               <div class="box-head">
                 <div class="breadcrumbs mono" id="fm-crumbs"></div>
                 <div class="inline-actions wrap">
+                  <input type="search" class="slim-input" id="fm-search" placeholder="Найти файл…">
+                  <button type="button" class="outline-btn sm" id="fm-refresh" title="Обновить список">⟳</button>
                   <button type="button" class="outline-btn sm" id="fm-new-dir">+ Папка</button>
-                  <button type="button" class="outline-btn sm" id="fm-new-file">+ Файл</button>
+                  <button type="button" class="outline-btn accent sm" id="fm-new-file">+ Файл</button>
                   <label class="outline-btn sm upload-lbl">Загрузить<input type="file" id="fm-upload-file" class="hidden"></label>
                   <label class="outline-btn sm upload-lbl">ZIP<input type="file" id="fm-upload-zip" accept=".zip" class="hidden"></label>
                   <button type="button" class="outline-btn sm" id="fm-git-btn">Git Clone</button>
                 </div>
               </div>
+              <div id="fm-err" class="alert alert-err hidden" style="margin-bottom:10px;"></div>
               <div class="table-wrap">
-                <table class="data-table">
-                  <thead><tr><th>Имя</th><th class="num">Размер</th><th class="num">Действия</th></tr></thead>
+                <table class="data-table fm-table">
+                  <thead><tr><th>Имя</th><th class="num fm-hide-sm">Изменён</th><th class="num">Размер</th><th class="num">Действия</th></tr></thead>
                   <tbody id="fm-tbody"></tbody>
                 </table>
               </div>
+              <div id="fm-empty-quick" class="fm-quick-bar hidden">
+                <span class="sub-note">Быстрый старт:</span>
+                <button type="button" class="outline-btn accent sm" id="fm-mk-bot">Создать bot.py</button>
+                <button type="button" class="outline-btn sm" id="fm-mk-reqs">Создать requirements.txt</button>
+                <span class="sub-note">или перетащи файл / .zip прямо сюда</span>
+              </div>
+            </div>
+
+            <div id="fm-binary" class="surface-box form-stack hidden">
+              <div class="box-head">
+                <div class="box-title-row">
+                  <button type="button" class="outline-btn sm" id="bin-back">← Файлы</button>
+                  <strong class="mono" id="bin-path">—</strong>
+                </div>
+                <a class="outline-btn accent sm" id="bin-dl" href="#" download>Скачать файл</a>
+              </div>
+              <p class="sub-note" id="bin-note">Бинарный или слишком большой файл — открой его локально после скачивания.</p>
             </div>
 
             <div id="fm-editor" class="surface-box hidden">
@@ -277,6 +320,7 @@
                 </div>
                 <div class="inline-actions wrap">
                   <span class="sub-note">Ctrl+S · Ctrl+/</span>
+                  <a class="outline-btn sm" id="ed-dl" href="#" download>Скачать</a>
                   <button type="button" class="outline-btn accent sm" id="ed-save">Сохранить</button>
                 </div>
               </div>
@@ -431,9 +475,10 @@
         </div>
         <div class="detail-meta-bar">
           <p class="lead-text" id="vps-updated">Ожидание данных…</p>
-          <div class="inline-actions">
+          <div class="inline-actions wrap">
+            <button type="button" class="outline-btn sm" id="vps-export">Экспорт JSON</button>
             <button type="button" class="outline-btn sm" id="vps-pause">Пауза</button>
-            <button type="button" class="outline-btn sm" id="vps-refresh">Обновить</button>
+            <button type="button" class="outline-btn accent sm" id="vps-refresh">Обновить</button>
           </div>
         </div>
 
@@ -441,21 +486,25 @@
           <div class="strip-item">
             <span>Процессор</span>
             <strong class="mono"><span id="cpu-val">0.0</span>%</strong>
+            <div class="meter"><i class="m-a" id="cpu-bar"></i></div>
             <small id="cpu-meta">User 0% · Sys 0% · I/O 0%</small>
           </div>
           <div class="strip-item">
             <span>Память RAM</span>
             <strong class="mono"><span id="ram-val">0.0</span>%</strong>
+            <div class="meter"><i class="m-b" id="ram-bar"></i></div>
             <small id="ram-meta">—</small>
           </div>
           <div class="strip-item">
             <span>Диск (/)</span>
             <strong class="mono"><span id="disk-val">0.0</span>%</strong>
+            <div class="meter"><i class="m-c" id="disk-bar"></i></div>
             <small id="disk-meta">—</small>
           </div>
           <div class="strip-item">
             <span>Сеть (<span id="net-if">ens3</span>)</span>
             <strong class="mono" id="net-rx">↓ 0 B/s</strong>
+            <div class="meter"><i class="m-d" id="net-bar"></i></div>
             <small id="net-meta">—</small>
           </div>
         </div>
@@ -488,15 +537,36 @@
           </div>
         </div>
 
+        <div class="surface-box">
+          <div class="box-head">
+            <span class="micro-label">РАЗДЕЛЫ ДИСКА</span>
+            <span class="sub-note" id="vps-mount-count">0</span>
+          </div>
+          <div class="mounts-grid" id="vps-mounts"></div>
+        </div>
+
         <div class="split-2">
           <div class="surface-box">
-            <div class="box-head"><span class="micro-label">СЛУЖБЫ SYSTEMD</span><span class="sub-note" id="vps-failed">0 сбоев</span></div>
+            <div class="box-head">
+              <span class="micro-label">СЛУЖБЫ SYSTEMD</span>
+              <div class="inline-actions">
+                <div class="seg" id="svc-filter">
+                  <button type="button" class="active" data-s="all">Все</button>
+                  <button type="button" data-s="active">Active</button>
+                  <button type="button" data-s="failed">Сбои</button>
+                </div>
+                <span class="sub-note" id="vps-failed">0 сбоев</span>
+              </div>
+            </div>
             <div class="svc-list" id="vps-svcs"></div>
           </div>
           <div class="surface-box">
-            <div class="box-head"><span class="micro-label">ХАРАКТЕРИСТИКИ</span><span class="sub-note mono" id="vps-ip">—</span></div>
+            <div class="box-head">
+              <span class="micro-label">ХАРАКТЕРИСТИКИ</span>
+              <button type="button" class="copy-chip mono" id="vps-ip" title="Копировать IPv4">—</button>
+            </div>
             <dl class="kv-grid">
-              <div><dt>Hostname</dt><dd id="sp-host" class="mono">—</dd></div>
+              <div><dt>Hostname</dt><dd><button type="button" class="copy-chip mono" id="sp-host" title="Копировать">—</button></dd></div>
               <div><dt>ОС</dt><dd id="sp-os">—</dd></div>
               <div><dt>Ядро</dt><dd id="sp-kern" class="mono">—</dd></div>
               <div><dt>CPU</dt><dd id="sp-cpu">—</dd></div>
@@ -520,7 +590,18 @@
             <div class="table-wrap"><table class="data-table"><thead><tr><th>PID</th><th>Имя</th><th class="num">CPU</th><th class="num">RAM</th></tr></thead><tbody id="vps-procs"></tbody></table></div>
           </div>
           <div class="surface-box">
-            <div class="box-head"><span class="micro-label">ОТКРЫТЫЕ ПОРТЫ</span><span class="sub-note" id="vps-pcount">0</span></div>
+            <div class="box-head">
+              <span class="micro-label">ОТКРЫТЫЕ ПОРТЫ</span>
+              <div class="inline-actions wrap">
+                <input type="search" class="slim-input" id="port-search" placeholder="Порт / сервис…">
+                <div class="seg" id="port-scope">
+                  <button type="button" class="active" data-sc="all">Все</button>
+                  <button type="button" data-sc="public">Публ.</button>
+                  <button type="button" data-sc="local">Лок.</button>
+                </div>
+                <span class="sub-note" id="vps-pcount">0</span>
+              </div>
+            </div>
             <div class="table-wrap"><table class="data-table"><thead><tr><th>Порт</th><th>Сервис</th><th>Доступ</th><th>Адрес</th></tr></thead><tbody id="vps-ports"></tbody></table></div>
           </div>
         </div>
@@ -853,6 +934,17 @@
           <button type="submit" class="pill-cta sm" id="cm-submit"><span>Создать</span><span class="arrow">↗</span></button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Command Palette (Ctrl+K) -->
+  <div id="cmdk-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Быстрая навигация">
+    <div class="panel-card modal-card cmdk-card">
+      <div class="cmdk-head">
+        <input type="search" id="cmdk-input" placeholder="Перейти к боту, разделу или действию…" autocomplete="off">
+        <button type="button" class="outline-btn sm" id="cmdk-close">Esc</button>
+      </div>
+      <div class="cmdk-list" id="cmdk-list"></div>
     </div>
   </div>
 

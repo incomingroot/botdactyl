@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const state = { csrf: "", tab: "servers", hist: [], dbHist: [], range: 120, dbRange: "", procSort: "cpu", paused: false, sse: null, latest: null, toastTimer: null, charts: {}, role: "admin" };
+  const state = { csrf: "", tab: "servers", hist: [], dbHist: [], range: 120, dbRange: "", procSort: "cpu", svcFilter: "all", portScope: "all", portQuery: "", paused: false, sse: null, latest: null, toastTimer: null, charts: {}, role: "admin", version: "" };
 
   function el(tag, cls, txt) {
     const n = document.createElement(tag);
@@ -102,11 +102,14 @@
   window.BD = {
     $, el, fmtBytes, fmtRate, fmtUp, toast, api,
     switchTab: (tab) => switchTab(tab),
+    openSettingsSub: (sub) => { switchTab("settings"); openSettingsSub(sub); },
     setSidebarActive: (selector) => {
       for (const b of document.querySelectorAll("#side-nav .nav-item")) b.classList.remove("active");
       const hit = document.querySelector(selector);
       if (hit) hit.classList.add("active");
     },
+    getInstances: () => [],
+    openInstanceById: null,
     onServers: null,
     onLeaveServers: null,
     onInstanceSub: null,
@@ -123,6 +126,17 @@
     $("login-pass").value = "";
   }
 
+  function setVersion(ver) {
+    if (!ver) return;
+    state.version = String(ver).replace(/^v/, "");
+    const sv = $("side-ver");
+    if (sv) sv.textContent = `v${state.version}`;
+    const cv = $("sys-cur-ver");
+    if (cv) cv.textContent = `v${state.version}`;
+    const uc = $("upd-cur");
+    if (uc) uc.textContent = `v${state.version}`;
+  }
+
   function showApp(user, csrf, meta = {}) {
     state.csrf = csrf;
     state.role = meta.role || "admin";
@@ -132,6 +146,8 @@
     $("login-view").classList.add("hidden");
     $("app-shell").classList.remove("hidden");
     $("side-user").textContent = user;
+    if ($("side-role")) $("side-role").textContent = state.role;
+    setVersion(meta.version || "");
     $("set-user").value = user;
     if ($("users-rbac-box")) $("users-rbac-box").classList.toggle("hidden", state.role !== "admin");
     initCharts();
@@ -189,8 +205,7 @@
     try {
       const sys = await api("/api/settings/system");
       $("sys-repo").textContent = sys.repo || "—";
-      $("sys-cur-ver").textContent = `v${sys.version || "0.0.0"}`;
-      $("upd-cur").textContent = `v${sys.version || "0.0.0"}`;
+      setVersion(sys.version || "0.0.0");
       $("sys-host").textContent = sys.hostname || "—";
       $("sys-os").textContent = sys.os || "—";
       $("sys-kernel").textContent = sys.kernel || "—";
@@ -396,10 +411,15 @@
       try {
         const st = await api("/api/settings/system/update-status");
         renderUpdateProgress(st);
+        if (st.current_version) setVersion(st.current_version);
         if (st.state && st.state !== "running") {
           clearInterval(updPollTimer);
           updPollTimer = null;
-          if (st.state === "succeeded") toast("Панель обновлена — обнови страницу");
+          if (st.state === "succeeded") {
+            const verLbl = st.version ? ` v${st.version}` : "";
+            toast(`Обновлено до${verLbl} — перезагружаю панель…`);
+            setTimeout(() => { location.replace(`${location.pathname}?_v=${Date.now()}`); }, 1600);
+          }
         }
       } catch {
         // Panel restarts briefly during symlink switch — keep polling
@@ -468,31 +488,56 @@
     $("cpu-val").textContent = d.cpu.percent.toFixed(1);
     $("cpu-meta").textContent = `User ${d.cpu.user.toFixed(1)}% · Sys ${d.cpu.system.toFixed(1)}% · I/O ${d.cpu.iowait.toFixed(1)}%`;
     $("cpu-load-line").textContent = `Load avg (1 / 5 / 15 мин): ${d.cpu.load_avg.map((x) => x.toFixed(2)).join(" / ")}`;
+    const setBar = (id, pct, baseCls) => {
+      const b = $(id);
+      if (!b) return;
+      const clamped = Math.max(0, Math.min(100, pct || 0));
+      b.style.width = `${clamped.toFixed(1)}%`;
+      b.className = clamped >= 90 ? "err" : clamped >= 75 ? "warn" : baseCls;
+    };
+    setBar("cpu-bar", d.cpu.percent, "m-a");
 
     $("ram-val").textContent = d.memory.percent.toFixed(1);
     $("ram-meta").textContent = `${fmtBytes(d.memory.used, 1)} / ${fmtBytes(d.memory.total, 1)}`;
     $("ram-swap").textContent = d.memory.swap_total ? `${fmtBytes(d.memory.swap_used, 0)} / ${fmtBytes(d.memory.swap_total, 0)}` : "выключен";
+    setBar("ram-bar", d.memory.percent, "m-b");
 
     const dp = d.disk.primary;
     $("disk-val").textContent = dp.percent.toFixed(1);
     $("disk-meta").textContent = `${fmtBytes(dp.used, 1)} / ${fmtBytes(dp.total, 1)} (${dp.device})`;
     $("disk-io").textContent = `R ${fmtRate(d.disk.read_bps)} · W ${fmtRate(d.disk.write_bps)}`;
+    setBar("disk-bar", dp.percent, "m-c");
 
     const n = d.network;
     $("net-if").textContent = n.iface;
     $("net-rx").textContent = `↓ ${fmtRate(n.rx_bps)}`;
     $("net-meta").textContent = `↑ ${fmtRate(n.tx_bps)} · Σ↓ ${fmtBytes(n.rx_bytes_total, 1)}`;
     $("net-err").textContent = `Err/Drop: ${n.rx_errors + n.tx_errors}/${n.rx_dropped + n.tx_dropped}`;
+    const netLoadPct = Math.min(100, ((n.rx_bps + n.tx_bps) / (10 * 1024 * 1024)) * 100);
+    setBar("net-bar", netLoadPct, "m-d");
+
+    // Disk mounts breakdown
+    const mountsWrap = $("vps-mounts");
+    if (mountsWrap) {
+      const mounts = d.disk.mounts || [];
+      $("vps-mount-count").textContent = String(mounts.length);
+      mountsWrap.textContent = "";
+      for (const mnt of mounts) {
+        const card = el("div", "mount-card");
+        const top = el("div", "mount-top");
+        top.append(el("strong", "mono", mnt.mount), el("span", "mono sub-note", `${mnt.percent.toFixed(1)}%`));
+        const bar = el("div", "meter");
+        const fill = el("i", mnt.percent >= 90 ? "err" : mnt.percent >= 75 ? "warn" : "m-c");
+        fill.style.width = `${Math.max(0, Math.min(100, mnt.percent)).toFixed(1)}%`;
+        bar.appendChild(fill);
+        const sub = el("div", "sub-note mono", `${fmtBytes(mnt.used, 1)} / ${fmtBytes(mnt.total, 1)} · ${mnt.fstype}`);
+        card.append(top, bar, sub);
+        mountsWrap.appendChild(card);
+      }
+    }
 
     $("vps-failed").textContent = `${d.host.failed_units} сбоев`;
-    const sg = $("vps-svcs"); sg.textContent = "";
-    for (const s of d.services || []) {
-      const row = el("div", "svc-row");
-      const l = el("div"); l.append(el("strong", "mono", s.name), el("small", "", s.role));
-      const r = el("span", "svc-state");
-      r.append(el("i", `s-dot ${s.active_state === "active" ? "ok" : s.active_state === "failed" ? "err" : ""}`), document.createTextNode(s.active_state));
-      row.append(l, r); sg.appendChild(row);
-    }
+    renderServices();
 
     $("vps-ip").textContent = d.host.ipv4;
     $("sp-host").textContent = d.host.hostname;
@@ -504,14 +549,43 @@
     $("sp-time").textContent = new Date(d.timestamp * 1000).toISOString().replace("T", " ").slice(0, 19);
 
     renderProcs();
+    renderPorts();
+    if (state.tab === "vps") drawCharts();
+  }
+
+  function renderServices() {
+    if (!state.latest) return;
+    const sg = $("vps-svcs"); sg.textContent = "";
+    const list = (state.latest.services || []).filter((s) => {
+      if (state.svcFilter === "active") return s.active_state === "active";
+      if (state.svcFilter === "failed") return s.active_state === "failed" || s.active_state === "inactive";
+      return true;
+    });
+    if (!list.length) { sg.appendChild(el("p", "sub-note", "Нет служб по выбранному фильтру.")); return; }
+    for (const s of list) {
+      const row = el("div", "svc-row");
+      const l = el("div"); l.append(el("strong", "mono", s.name), el("small", "", s.role));
+      const r = el("span", "svc-state");
+      r.append(el("i", `s-dot ${s.active_state === "active" ? "ok" : s.active_state === "failed" ? "err" : ""}`), document.createTextNode(s.active_state));
+      row.append(l, r); sg.appendChild(row);
+    }
+  }
+
+  function renderPorts() {
+    if (!state.latest) return;
     const pt = $("vps-ports"); pt.textContent = "";
-    $("vps-pcount").textContent = String((d.ports || []).length);
-    for (const p of d.ports || []) {
+    const q = state.portQuery.trim().toLowerCase();
+    const list = (state.latest.ports || []).filter((p) => {
+      if (state.portScope !== "all" && p.scope !== state.portScope) return false;
+      if (q && !`${p.proto} ${p.port} ${p.service} ${p.address}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    $("vps-pcount").textContent = String(list.length);
+    for (const p of list) {
       const tr = el("tr");
       tr.append(el("td", "mono", `${p.proto} ${p.port}`), el("td", "", p.service), el("td", "", p.scope === "public" ? "Публичный" : "Локальный"), el("td", "mono", p.address));
       pt.appendChild(tr);
     }
-    if (state.tab === "vps") drawCharts();
   }
 
   function renderProcs() {
@@ -686,6 +760,79 @@
     drawCharts();
   };
   $("proc-sort").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; state.procSort = b.dataset.s; for (const x of $("proc-sort").querySelectorAll("button")) x.classList.toggle("active", x === b); renderProcs(); };
+  $("svc-filter").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; state.svcFilter = b.dataset.s; for (const x of $("svc-filter").querySelectorAll("button")) x.classList.toggle("active", x === b); renderServices(); };
+  $("port-scope").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; state.portScope = b.dataset.sc; for (const x of $("port-scope").querySelectorAll("button")) x.classList.toggle("active", x === b); renderPorts(); };
+  $("port-search").oninput = (e) => { state.portQuery = e.target.value; renderPorts(); };
+  $("side-ver").onclick = () => { switchTab("settings"); openSettingsSub("system"); };
+  const copyTxt = async (txt) => {
+    if (!txt || txt === "—") return;
+    try { await navigator.clipboard.writeText(txt); toast(`Скопировано: ${txt}`); } catch { toast("Не удалось скопировать", true); }
+  };
+  $("vps-ip").onclick = () => copyTxt($("vps-ip").textContent);
+  $("sp-host").onclick = () => copyTxt($("sp-host").textContent);
+  $("vps-export").onclick = () => {
+    if (!state.latest) { toast("Нет данных для экспорта", true); return; }
+    const blob = new Blob([JSON.stringify(state.latest, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `botdactyl-vps-${(state.latest.host?.hostname || "server").replace(/[^A-Za-z0-9._-]/g, "_")}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    toast("Снимок VPS сохранён");
+  };
+
+  // Command Palette (Ctrl+K / Cmd+K)
+  let cmdkIdx = 0;
+  let cmdkItems = [];
+  function buildCmdkItems() {
+    const items = [
+      { label: "Серверы и контейнеры", meta: "Раздел", run: () => switchTab("servers") },
+      { label: "Состояние VPS", meta: "Телеметрия", run: () => switchTab("vps") },
+      { label: "Настройки → Общие", meta: "Настройки", run: () => { switchTab("settings"); openSettingsSub("general"); } },
+      { label: "Настройки → Безопасность", meta: "2FA / RBAC / API", run: () => { switchTab("settings"); openSettingsSub("security"); } },
+      { label: "Настройки → Уведомления", meta: "Telegram / Discord", run: () => { switchTab("settings"); openSettingsSub("notifications"); } },
+      { label: "Настройки → Бэкапы", meta: "Локально / S3", run: () => { switchTab("settings"); openSettingsSub("backups"); } },
+      { label: "Настройки → Система и обновления", meta: `v${state.version || "—"}`, run: () => { switchTab("settings"); openSettingsSub("system"); } },
+      { label: "Создать новый сервер / бот", meta: "Действие", run: () => window.BD.openCreateModal && window.BD.openCreateModal() },
+      { label: "Проверить обновления из GitHub", meta: "Система", run: () => { switchTab("settings"); openSettingsSub("system"); $("btn-check-updates").click(); } },
+      { label: "Обновить метрики VPS", meta: "VPS", run: () => { switchTab("vps"); $("vps-refresh").click(); } },
+    ];
+    for (const bot of (window.BD.getInstances ? window.BD.getInstances() : [])) {
+      items.push({ label: `Бот: ${bot.name}`, meta: `${bot.status} · ${bot.id}`, run: () => { switchTab("servers"); window.BD.openInstanceById && window.BD.openInstanceById(bot.id, "console"); } });
+      items.push({ label: `Файлы: ${bot.name}`, meta: `/app · ${bot.id}`, run: () => { switchTab("servers"); window.BD.openInstanceById && window.BD.openInstanceById(bot.id, "files"); } });
+    }
+    return items;
+  }
+  function renderCmdk() {
+    const q = ($("cmdk-input").value || "").trim().toLowerCase();
+    cmdkItems = buildCmdkItems().filter((x) => !q || `${x.label} ${x.meta}`.toLowerCase().includes(q));
+    if (cmdkIdx >= cmdkItems.length) cmdkIdx = 0;
+    const list = $("cmdk-list"); list.textContent = "";
+    if (!cmdkItems.length) { list.appendChild(el("p", "sub-note", "Ничего не найдено.")); return; }
+    cmdkItems.forEach((it, idx) => {
+      const b = el("button", `cmdk-item${idx === cmdkIdx ? " active" : ""}`);
+      b.type = "button";
+      b.append(el("span", "", it.label), el("small", "mono", it.meta));
+      b.onclick = () => { closeCmdk(); it.run(); };
+      list.appendChild(b);
+    });
+  }
+  const openCmdk = () => { if (!state.csrf) return; $("cmdk-modal").classList.remove("hidden"); $("cmdk-input").value = ""; cmdkIdx = 0; renderCmdk(); setTimeout(() => $("cmdk-input").focus(), 20); };
+  const closeCmdk = () => $("cmdk-modal").classList.add("hidden");
+  $("btn-cmdk").onclick = openCmdk;
+  $("cmdk-close").onclick = closeCmdk;
+  $("cmdk-modal").onclick = (e) => { if (e.target === $("cmdk-modal")) closeCmdk(); };
+  $("cmdk-input").oninput = () => { cmdkIdx = 0; renderCmdk(); };
+  $("cmdk-input").onkeydown = (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); cmdkIdx = Math.min(cmdkItems.length - 1, cmdkIdx + 1); renderCmdk(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); cmdkIdx = Math.max(0, cmdkIdx - 1); renderCmdk(); }
+    else if (e.key === "Enter" && cmdkItems[cmdkIdx]) { e.preventDefault(); const fn = cmdkItems[cmdkIdx].run; closeCmdk(); fn(); }
+    else if (e.key === "Escape") closeCmdk();
+  };
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("cmdk-modal").classList.contains("hidden") ? openCmdk() : closeCmdk(); }
+    else if (e.key === "Escape" && !$("cmdk-modal").classList.contains("hidden")) closeCmdk();
+  });
   $("pw-form").onsubmit = async (e) => {
     e.preventDefault(); const m = $("pw-msg"); m.classList.add("hidden");
     if ($("set-pw").value && $("set-pw").value !== $("set-pw2").value) { m.className = "alert alert-err"; m.textContent = "Пароли не совпадают"; m.classList.remove("hidden"); return; }

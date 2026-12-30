@@ -985,9 +985,16 @@ class InstanceManager:
                 mtime = st.st_mtime
             except OSError:
                 size, mtime = 0, 0
-            entries.append({"name": entry.name, "path": rel, "is_dir": entry.is_dir(), "size": size, "mtime": mtime})
+            entries.append({
+                "name": entry.name,
+                "path": rel,
+                "is_dir": entry.is_dir(),
+                "ext": "" if entry.is_dir() else entry.suffix.lstrip(".").lower(),
+                "size": size,
+                "mtime": mtime,
+            })
         cur_rel = "" if target_dir == app_root else str(target_dir.relative_to(app_root)).replace(os.sep, "/")
-        return {"cwd": cur_rel, "entries": entries}
+        return {"cwd": cur_rel, "entries": entries, "total": len(entries)}
 
     def read_file(self, inst_id: str, rel_path: str) -> dict[str, Any]:
         if not self.db.get_instance(inst_id):
@@ -995,9 +1002,31 @@ class InstanceManager:
         target = self._resolve_path(inst_id, rel_path)
         if not target.is_file():
             raise FileNotFoundError("Файл не найден")
-        if target.stat().st_size > MAX_FILE_EDIT_BYTES:
-            raise ValueError("Файл слишком большой для текстового редактора (макс. 512 КБ)")
-        return {"path": rel_path.replace("\\", "/").strip("/"), "content": target.read_text(encoding="utf-8", errors="replace")}
+        size = target.stat().st_size
+        clean_rel = rel_path.replace("\\", "/").strip("/")
+        if size > MAX_FILE_EDIT_BYTES:
+            return {"path": clean_rel, "is_binary": True, "too_large": True, "size": size, "content": ""}
+        raw = target.read_bytes()
+        # Treat null-byte files or heavily invalid UTF-8 as binary safely
+        if b"\x00" in raw[:8192]:
+            return {"path": clean_rel, "is_binary": True, "too_large": False, "size": size, "content": ""}
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = raw.decode("utf-8", errors="replace")
+            if text.count("\ufffd") > max(4, len(text) // 10):
+                return {"path": clean_rel, "is_binary": True, "too_large": False, "size": size, "content": ""}
+        return {"path": clean_rel, "is_binary": False, "too_large": False, "size": size, "content": text}
+
+    def download_file(self, inst_id: str, rel_path: str) -> tuple[str, bytes]:
+        if not self.db.get_instance(inst_id):
+            raise KeyError("Контейнер не найден")
+        target = self._resolve_path(inst_id, rel_path)
+        if not target.is_file():
+            raise FileNotFoundError("Файл не найден")
+        if target.stat().st_size > MAX_UPLOAD_BYTES:
+            raise ValueError("Файл превышает лимит скачивания (16 МБ)")
+        return target.name, target.read_bytes()
 
     def write_file(self, inst_id: str, rel_path: str, content: str) -> dict[str, Any]:
         if not self.db.get_instance(inst_id):

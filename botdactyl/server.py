@@ -45,6 +45,7 @@ from security import (
 from updater import (
     check_github_release,
     get_configured_repo,
+    is_newer_version,
     read_current_version,
     read_update_status,
     trigger_update_request,
@@ -723,43 +724,54 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             sse_sem.release()
 
+    def _serve_static(self, path: str, head: bool = False) -> bool:
+        if path not in STATIC_FILES:
+            return False
+        fn, ct = STATIC_FILES[path]
+        fp = (STATIC_DIR / fn).resolve()
+        if not (fp.is_file() and STATIC_DIR.resolve() in fp.parents):
+            self._json({"error": "not found"}, HTTPStatus.NOT_FOUND, head=head)
+            return True
+        if fn == "index.html":
+            ver = read_current_version(BASE_DIR)
+            html = fp.read_text(encoding="utf-8")
+            html = re.sub(
+                r'((?:href|src)="/(?:styles\.css|app\.js|editor\.js|instances\.js))(?:\?v=[^"]*)?(")',
+                rf"\1?v={ver}\2",
+                html,
+            )
+            self._bytes(html.encode("utf-8"), ct, cache="no-store", head=head)
+            return True
+        if fn.endswith(".woff2"):
+            cache_hdr = "public, max-age=604800, immutable"
+        else:
+            cache_hdr = "no-cache"
+        self._bytes(fp.read_bytes(), ct, cache=cache_hdr, head=head)
+        return True
+
     def do_HEAD(self) -> None:
         path = urlparse(self.path).path
         if path == "/api/health":
-            self._json({"status": "ok"}, head=True)
-        elif path in STATIC_FILES:
-            fn, ct = STATIC_FILES[path]
-            fp = (STATIC_DIR / fn).resolve()
-            if fp.is_file() and STATIC_DIR.resolve() in fp.parents:
-                cache_hdr = "no-cache" if fn == "index.html" else ("public, max-age=604800, immutable" if fn.endswith(".woff2") else "public, max-age=300")
-                self._bytes(fp.read_bytes(), ct, cache=cache_hdr, head=True)
-            else:
-                self._json({"error": "not found"}, HTTPStatus.NOT_FOUND, head=True)
-        else:
+            self._json({"status": "ok", "version": read_current_version(BASE_DIR)}, head=True)
+        elif not self._serve_static(path, head=True):
             self._json({"error": "not found"}, HTTPStatus.NOT_FOUND, head=True)
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path, qs = parsed.path, parse_qs(parsed.query)
         if path == "/api/health":
-            self._json({"status": "ok"}); return
+            self._json({"status": "ok", "version": read_current_version(BASE_DIR)}); return
         if path == "/api/v1/openapi.json":
             self._json(build_openapi_spec(read_current_version(BASE_DIR))); return
         if path.startswith("/api/v1/"):
             self._handle_v1_get(path, qs); return
-        if path in STATIC_FILES:
-            fn, ct = STATIC_FILES[path]
-            fp = (STATIC_DIR / fn).resolve()
-            if fp.is_file() and STATIC_DIR.resolve() in fp.parents:
-                cache_hdr = "no-cache" if fn == "index.html" else ("public, max-age=604800, immutable" if fn.endswith(".woff2") else "public, max-age=300")
-                self._bytes(fp.read_bytes(), ct, cache=cache_hdr)
-            else:
-                self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+        if self._serve_static(path, head=False):
             return
         if path == "/api/auth/me":
             s = self._session()
             self._json({
                 "authenticated": bool(s),
+                "version": read_current_version(BASE_DIR),
                 **({
                     "username": s["username"],
                     "csrf_token": s["csrf_token"],
@@ -857,16 +869,27 @@ class Handler(BaseHTTPRequestHandler):
                 "timezone": cfg.get("timezone") or "UTC",
             })
         elif path == "/api/settings/system":
+            cur_ver = read_current_version(BASE_DIR)
             cache_raw = panel_db.get_setting("update_cache_json", "")
             last_check = None
             if cache_raw:
                 try:
                     last_check = json.loads(cache_raw)
                     last_check.pop("etag", None)
+                    # Re-evaluate cached check against the live running version so upgraded panel stops prompting
+                    latest_v = str(last_check.get("latest_version") or "")
+                    if latest_v and last_check.get("status") in ("update_available", "up_to_date"):
+                        if is_newer_version(latest_v, cur_ver):
+                            last_check["status"] = "update_available"
+                            last_check["message"] = f"Доступна новая версия v{latest_v}"
+                        else:
+                            last_check["status"] = "up_to_date"
+                            last_check["message"] = "Установлена последняя версия"
+                    last_check["current_version"] = cur_ver
                 except json.JSONDecodeError:
                     last_check = None
             self._json({
-                "version": read_current_version(BASE_DIR),
+                "version": cur_ver,
                 "repo": get_configured_repo(),
                 "hostname": socket.gethostname(),
                 "os": parse_os_release().get("PRETTY_NAME", platform.platform()),
@@ -879,7 +902,9 @@ class Handler(BaseHTTPRequestHandler):
                 "update_status": read_update_status(DATA_DIR),
             })
         elif path == "/api/settings/system/update-status":
-            self._json(read_update_status(DATA_DIR))
+            st = read_update_status(DATA_DIR)
+            st["current_version"] = read_current_version(BASE_DIR)
+            self._json(st)
         else:
             m = re.fullmatch(r"/api/instances/([a-z0-9]+)", path)
             if m:
@@ -904,6 +929,18 @@ class Handler(BaseHTTPRequestHandler):
                 if not self._require_inst(s, m.group(1)):
                     return
                 self._exec(lambda: mgr.read_file(m.group(1), unquote((qs.get("path") or [""])[0]))); return
+            m = re.fullmatch(r"/api/instances/([a-z0-9]+)/file/download", path)
+            if m:
+                if not self._require_inst(s, m.group(1)):
+                    return
+                try:
+                    fname, data = mgr.download_file(m.group(1), unquote((qs.get("path") or [""])[0]))
+                    self._bytes(data, "application/octet-stream", filename=fname)
+                except (KeyError, FileNotFoundError) as e:
+                    self._json({"error": str(e)}, HTTPStatus.NOT_FOUND)
+                except ValueError as e:
+                    self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+                return
             m = re.fullmatch(r"/api/instances/([a-z0-9]+)/env", path)
             if m:
                 if not self._require_inst(s, m.group(1)):
@@ -993,6 +1030,7 @@ class Handler(BaseHTTPRequestHandler):
             panel_db.log_audit(u["id"], u["username"], "auth.login", "", ip)
             self._json({
                 "authenticated": True,
+                "version": read_current_version(BASE_DIR),
                 "username": u["username"],
                 "csrf_token": csrf,
                 "must_change_password": u["must_change_password"],
