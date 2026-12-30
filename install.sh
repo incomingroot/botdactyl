@@ -238,6 +238,8 @@ cp "$INSTALL_DIR/systemd/botdactyl-helper.service" /etc/systemd/system/botdactyl
 chmod 644 /etc/systemd/system/botdactyl-updater.path /etc/systemd/system/botdactyl-updater.service /etc/systemd/system/botdactyl-helper.service
 systemctl daemon-reload
 systemctl enable --now botdactyl-helper.service >/dev/null
+info "Перезапускаю помощника: sudo systemctl restart botdactyl-helper"
+systemctl restart botdactyl-helper
 systemctl enable botdactyl >/dev/null
 systemctl enable --now botdactyl-updater.path >/dev/null
 systemctl restart botdactyl
@@ -334,7 +336,8 @@ else
   echo -e "  ${C_BOLD}Доступ:${C_RESET}    используй существующие логин и пароль"
 fi
 echo -e "\n  ${C_DIM}Полезные команды:${C_RESET}"
-echo -e "    systemctl status botdactyl caddy"
+echo -e "    sudo systemctl restart botdactyl-helper"
+echo -e "    systemctl status botdactyl botdactyl-helper caddy"
 echo -e "    journalctl -u botdactyl -f"
 echo -e "    sudo curl -fsSL https://raw.githubusercontent.com/${REPO}/${BRANCH}/uninstall.sh | sudo bash"
 echo -e "${C_BOLD}${C_GREEN}════════════════════════════════════════════════════════════${C_RESET}\n"

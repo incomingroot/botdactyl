@@ -570,11 +570,14 @@
     const dotEl = $("upd-progress-dot");
     const logEl = $("upd-log");
     const togBtn = $("upd-log-toggle");
+    const helperHint = $("upd-helper-hint");
     if (!st || st.state === "idle") {
       wrap.classList.add("hidden");
+      if (helperHint) helperHint.classList.add("hidden");
       return;
     }
     wrap.classList.remove("hidden");
+    if (helperHint) helperHint.classList.toggle("hidden", st.state === "running");
     const labels = {
       running: ["Обновление выполняется…", "warn"],
       succeeded: ["Обновление завершено", "ok"],

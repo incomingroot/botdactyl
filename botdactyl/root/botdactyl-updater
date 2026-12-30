@@ -391,12 +391,18 @@ def run_update(
                         os.chown(str(tmp_t), 0, 0)
                         os.replace(str(tmp_t), str(dst_t))
                         if tool == "botdactyl-helper":
-                            subprocess.run(["systemctl", "restart", "botdactyl-helper.service"], check=False, timeout=20)
+                            log.emit("running", "Обновляю helper и выполняю: sudo systemctl restart botdactyl-helper", version=new_ver, step="helper_restart")
+                            hr = subprocess.run(["systemctl", "restart", "botdactyl-helper.service"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False, timeout=20)
+                            if hr.returncode == 0:
+                                log.emit("running", "Служба botdactyl-helper перезапущена (sudo systemctl restart botdactyl-helper).", version=new_ver, step="helper_restart")
+                            else:
+                                err_txt = (hr.stderr or "").strip() or f"код {hr.returncode}"
+                                log.emit("running", f"Не удалось перезапустить botdactyl-helper ({err_txt}). Выполните на VPS: sudo systemctl restart botdactyl-helper", version=new_ver, step="helper_restart")
                 for parent in (data_dir, data_dir / "servers"):
                     if parent.is_dir():
                         os.chmod(str(parent), 0o711)
 
-            log.emit("succeeded", f"Обновление до v{new_ver} успешно завершено!", version=new_ver, step="done")
+            log.emit("succeeded", f"Обновление до v{new_ver} успешно завершено! Команда для VPS: sudo systemctl restart botdactyl-helper", version=new_ver, step="done")
             return {"state": "succeeded", "version": new_ver, "prev_target": str(prev_target)}
         except Exception as err:
             if switched and prev_target is not None:

@@ -70,6 +70,7 @@ curl -fsSL https://raw.githubusercontent.com/incomingroot/botdactyl/main/install
 ## Управление и удаление
 
 ```bash
+sudo systemctl restart botdactyl-helper
 systemctl status botdactyl botdactyl-helper botdactyl-updater.path caddy
 journalctl -u botdactyl -f
 ```
