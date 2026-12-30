@@ -171,13 +171,17 @@ def _ensure_user_and_dirs(bot_id: str) -> None:
     log_file = bdir / "console.log"
     if not log_file.exists():
         log_file.write_text("", encoding="utf-8")
-    # botdactyl group can read/edit files while other bd-* users CANNOT access bdir (0700/0770)
+    # botdactyl group can read/edit files while other bd-* users CANNOT access bdir (0770)
     os.chown(str(bdir), pw.pw_uid, panel_gid)
     os.chmod(str(bdir), 0o770)
     os.chown(str(app_dir), pw.pw_uid, panel_gid)
     os.chmod(str(app_dir), 0o2770)
     os.chown(str(log_file), pw.pw_uid, panel_gid)
     os.chmod(str(log_file), 0o660)
+    # Ensure parent dirs are traverse-only (0711) so bd-<id> can chdir into its own dir without listing siblings
+    for parent in (SERVERS_DIR, DATA_DIR):
+        if parent.exists():
+            os.chmod(str(parent), 0o711)
 
 
 def _chown_bot_tree(bot_id: str) -> None:
@@ -195,10 +199,20 @@ def _chown_bot_tree(bot_id: str) -> None:
             p = os.path.join(root, d)
             if not os.path.islink(p):
                 os.chown(p, pw.pw_uid, panel_gid, follow_symlinks=False)
+                if root == str(bdir) and d == "app":
+                    os.chmod(p, 0o2770)
+                elif d != "venv":
+                    try:
+                        os.chmod(p, os.stat(p).st_mode | 0o050)
+                    except OSError:
+                        pass
         for f in files:
             p = os.path.join(root, f)
             if not os.path.islink(p):
                 os.chown(p, pw.pw_uid, panel_gid, follow_symlinks=False)
+                if root == str(bdir) and f in (".env", "console.log"):
+                    os.chmod(p, 0o660)
+    os.chmod(str(bdir), 0o770)
 
 
 def _systemctl(*args: str) -> subprocess.CompletedProcess[str]:

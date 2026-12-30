@@ -154,7 +154,7 @@ class InstanceManager:
         self.on_crash = on_crash
         SERVERS_DIR.mkdir(parents=True, exist_ok=True)
         try:
-            os.chmod(str(SERVERS_DIR), 0o700)
+            os.chmod(str(SERVERS_DIR), 0o711)
         except OSError:
             pass
         self._lock = threading.RLock()
@@ -777,23 +777,7 @@ class InstanceManager:
             if self._app_dir(iid).resolve() in script_path.parents and not script_path.is_file():
                 raise ValueError(f"Файл запуска не найден: {argv[1]}. Загрузи его во вкладке «Files».")
 
-        env = {
-            "PATH": f"{self._venv_dir(iid) / 'bin'}:/usr/local/bin:/usr/bin:/bin",
-            "PYTHONUNBUFFERED": "1",
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "HOME": str(self._inst_dir(iid)),
-            "LANG": "C.UTF-8",
-        }
-        ep = self._env_path(iid)
-        if ep.is_file():
-            env.update(parse_env_text(ep.read_text(encoding="utf-8", errors="replace")))
-
-        secrets_list = self._get_secrets(iid)
-        rt.status = "starting"
-        rt.last_error = ""
-        rt.prev_cpu_ticks = 0
-        rt.prev_cpu_mono = 0.0
-
+        # Ensure safe ownership/isolation via root helper BEFORE reading/writing permissions
         # Enforce disk quota before start
         disk_lim_mb = int(inst.get("disk_limit_mb") or 1024)
         cur_bytes = dir_size_bytes(self._inst_dir(iid))
@@ -827,6 +811,21 @@ class InstanceManager:
                 pass
 
         # Fallback (local dev / non-systemd environments): direct isolated subprocess
+        env = {
+            "PATH": f"{self._venv_dir(iid) / 'bin'}:/usr/local/bin:/usr/bin:/bin",
+            "PYTHONUNBUFFERED": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "HOME": str(self._inst_dir(iid)),
+            "LANG": "C.UTF-8",
+        }
+        ep = self._env_path(iid)
+        if ep.is_file():
+            env.update(parse_env_text(ep.read_text(encoding="utf-8", errors="replace")))
+        secrets_list = self._get_secrets(iid)
+        rt.status = "starting"
+        rt.last_error = ""
+        rt.prev_cpu_ticks = 0
+        rt.prev_cpu_mono = 0.0
         if len(argv) >= 2 and argv[1] != "-u":
             argv = [argv[0], "-u", *argv[1:]]
 
@@ -1307,9 +1306,14 @@ class InstanceManager:
         self.db.set_instance_secrets(inst_id, secret_map)
         ep.write_text(format_env_text(new_map), encoding="utf-8")
         try:
-            os.chmod(str(ep), 0o600)
+            os.chmod(str(ep), 0o660 if helper_available() else 0o600)
         except OSError:
             pass
+        if helper_available():
+            try:
+                helper_call("fix_permissions", {"bot_id": inst_id})
+            except HelperUnavailable:
+                pass
         self._sys_log(inst_id, "Переменные окружения (.env) обновлены (секреты зашифрованы в базе).")
         return self.get_env(inst_id)
 

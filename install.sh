@@ -135,9 +135,10 @@ else
 fi
 mkdir -p "$DATA_DIR/servers" "$DATA_DIR/updater" "$DATA_DIR/backups" /opt/botdactyl-releases
 chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR"
-chmod 700 "$DATA_DIR" "$DATA_DIR/servers" "$DATA_DIR/backups"
+chmod 711 "$DATA_DIR" "$DATA_DIR/servers"
+chmod 700 "$DATA_DIR/backups"
 chmod 750 "$DATA_DIR/updater"
-ok "Каталог данных: ${DATA_DIR} (0700)"
+ok "Каталог данных: ${DATA_DIR} (0711 traverse-only, panel.db 0600)"
 
 # [4/8] Fetch / copy BotDactyl source files
 step 4 "Устанавливаю файлы BotDactyl в ${INSTALL_DIR}"
