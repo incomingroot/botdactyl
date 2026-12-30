@@ -4,7 +4,7 @@
   const $ = B.$;
   const el = B.el;
 
-  const S = { list: [], id: null, cur: null, sub: "console", poll: null, logSSE: null, lines: [], filter: "", level: "ALL", cwd: "", entries: [], fileQuery: "", editPath: null, env: [], pythons: ["/usr/bin/python3"], templates: [], instRange: "24h", reqSeq: 0, srvQuery: "", srvStatus: "all" };
+  const S = { list: [], id: null, cur: null, sub: "console", poll: null, logSSE: null, lines: [], filter: "", level: "ALL", cwd: "", entries: [], fileQuery: "", editPath: null, env: [], envMode: "table", pythons: ["/usr/bin/python3"], templates: [], instRange: "24h", instPts: [], instHover: null, reqSeq: 0, srvQuery: "", srvStatus: "all" };
 
   // Safe wrapper so missing editor.js never crashes the Servers / File Manager UI
   const editor = (typeof window.BDCodeEditor === "function")
@@ -35,17 +35,29 @@
     return confirm("Есть несохранённые изменения в файле. Покинуть редактор?");
   }
 
-  async function loadInstHistory() {
-    const reqId = S.id;
-    if (!reqId) return;
+  function drawInstHistory() {
     const c = $("ch-inst");
     if (!c || !c.parentElement) return;
-    let pts = [];
-    try {
-      const r = await B.api(`/api/instances/${reqId}/history?range=${encodeURIComponent(S.instRange)}`);
-      if (S.id !== reqId) return;
-      pts = r.points || [];
-    } catch { return; }
+    let tt = c.parentElement.querySelector(".chart-tooltip");
+    if (!tt) {
+      tt = el("div", "chart-tooltip hidden");
+      c.parentElement.appendChild(tt);
+    }
+    if (!c.dataset.hoverBound) {
+      c.dataset.hoverBound = "1";
+      c.addEventListener("mousemove", (e) => {
+        if (!S.instPts.length) return;
+        const rect = c.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const pL = 56, pR = 56, pw = rect.width - pL - pR;
+        if (pw <= 0 || mx < pL - 8 || mx > pL + pw + 8) { S.instHover = null; tt.classList.add("hidden"); drawInstHistory(); return; }
+        const ratio = Math.max(0, Math.min(1, (mx - pL) / pw));
+        S.instHover = S.instPts.length === 1 ? 0 : Math.round(ratio * (S.instPts.length - 1));
+        drawInstHistory();
+      });
+      c.addEventListener("mouseleave", () => { S.instHover = null; tt.classList.add("hidden"); drawInstHistory(); });
+    }
+    const pts = S.instPts;
     const w = c.parentElement.clientWidth, h = c.parentElement.clientHeight;
     if (!w || !h) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -54,6 +66,7 @@
     const cs = getComputedStyle(document.documentElement);
     const monoFont = cs.getPropertyValue("--font-mono").trim() || "ui-monospace, monospace";
     const text3 = cs.getPropertyValue("--text-3").trim();
+    const gridCol = cs.getPropertyValue("--chart-grid").trim() || "rgba(255,255,255,0.065)";
     const pL = 56, pR = 56, pT = 12, pB = 22, pw = w - pL - pR, ph = h - pT - pB;
     let maxCpu = 100;
     let maxMem = 64 * 1024 * 1024;
@@ -64,7 +77,7 @@
     ctx.font = `10.5px ${monoFont}`; ctx.textBaseline = "middle";
     for (let i = 0; i <= 2; i++) {
       const y = pT + ph * (1 - i / 2);
-      ctx.strokeStyle = "rgba(255,255,255,0.065)";
+      ctx.strokeStyle = gridCol;
       ctx.beginPath(); ctx.moveTo(pL, y); ctx.lineTo(pL + pw, y); ctx.stroke();
       ctx.fillStyle = text3;
       ctx.textAlign = "right";
@@ -73,6 +86,7 @@
       ctx.fillText(B.fmtBytes(maxMem * (i / 2), 0), pL + pw + 6, y);
     }
     if (!pts.length) {
+      tt.classList.add("hidden");
       ctx.fillStyle = text3;
       ctx.textAlign = "center";
       ctx.fillText("История появится через 1 минуту работы панели", pL + pw / 2, pT + ph / 2);
@@ -82,7 +96,7 @@
     const drawSeries = (vals, maxV, colVar) => {
       const col = cs.getPropertyValue(colVar).trim();
       const yAt = (v) => pT + ph * (1 - Math.max(0, Math.min(maxV, v)) / maxV);
-      ctx.beginPath(); ctx.strokeStyle = col; ctx.lineWidth = 1.8; ctx.lineJoin = "round";
+      ctx.beginPath(); ctx.strokeStyle = col; ctx.lineWidth = 1.9; ctx.lineJoin = "round";
       vals.forEach((v, i) => i === 0 ? ctx.moveTo(xAt(i), yAt(v)) : ctx.lineTo(xAt(i), yAt(v)));
       ctx.stroke();
     };
@@ -99,7 +113,45 @@
       ctx.textAlign = pos === 0 ? "left" : "right";
       ctx.fillText(fmtX(pts[idx].ts), xAt(idx), pT + ph + 5);
     });
+    if (S.instHover !== null && pts[S.instHover]) {
+      const hp = pts[S.instHover];
+      const hx = xAt(S.instHover);
+      const colA = cs.getPropertyValue("--chart-a").trim();
+      const colB = cs.getPropertyValue("--chart-b").trim();
+      ctx.strokeStyle = cs.getPropertyValue("--border-strong").trim() || "rgba(255,255,255,0.3)";
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(hx, pT); ctx.lineTo(hx, pT + ph); ctx.stroke();
+      ctx.setLineDash([]);
+      const yCpu = pT + ph * (1 - Math.max(0, Math.min(maxCpu, hp.cpu || 0)) / maxCpu);
+      const yMem = pT + ph * (1 - Math.max(0, Math.min(maxMem, hp.mem_bytes || 0)) / maxMem);
+      [[yCpu, colA], [yMem, colB]].forEach(([yy, col]) => {
+        ctx.fillStyle = col; ctx.beginPath(); ctx.arc(hx, yy, 4, 0, Math.PI * 2); ctx.fill();
+      });
+      tt.textContent = "";
+      tt.appendChild(el("span", "tt-time mono", new Date(hp.ts * 1000).toLocaleString("ru-RU")));
+      const r1 = el("div", "tt-row mono"); const d1 = el("i", "tt-dot"); d1.style.background = colA; r1.append(d1, el("span", "", `CPU: ${(hp.cpu || 0).toFixed(1)}%`));
+      const r2 = el("div", "tt-row mono"); const d2 = el("i", "tt-dot"); d2.style.background = colB; r2.append(d2, el("span", "", `RAM: ${B.fmtBytes(hp.mem_bytes || 0, 1)}`));
+      tt.append(r1, r2);
+      tt.classList.remove("hidden");
+      const flip = hx > w * 0.65;
+      tt.style.left = flip ? `${Math.max(8, hx - 12)}px` : `${Math.min(w - 14, hx)}px`;
+      tt.style.transform = flip ? "translate(-100%, -50%)" : "translate(12px, -50%)";
+      tt.style.top = `${pT + ph * 0.4}px`;
+    } else {
+      tt.classList.add("hidden");
+    }
   }
+  async function loadInstHistory() {
+    const reqId = S.id;
+    if (!reqId) return;
+    try {
+      const r = await B.api(`/api/instances/${reqId}/history?range=${encodeURIComponent(S.instRange)}`);
+      if (S.id !== reqId) return;
+      S.instPts = r.points || [];
+    } catch { return; }
+    drawInstHistory();
+  }
+  B.onThemeChange = () => { if (S.id && S.sub === "console") drawInstHistory(); };
 
   const LEVEL_RX = {
     DEBUG: /\bDEBUG\b/i,
@@ -232,9 +284,6 @@
       S.cur = inst;
       $("srv-list-view").classList.add("hidden");
       $("srv-detail-view").classList.remove("hidden");
-      $("nav-inst-section").classList.remove("hidden");
-      $("nav-inst-label").textContent = inst.name.toUpperCase();
-      $("nav-quick-list").textContent = "";
       renderHeader(inst);
       updateLiveStats(inst);
       await loadMetaOptions();
@@ -254,8 +303,23 @@
       $("git-wh-secret-box").classList.add("hidden");
       $("is-name").value = inst.name;
       $("is-desc").value = inst.description || "";
+      updateInstMeta(inst);
       switchSub(targetSub);
     } catch (e) { B.toast(e.message, true); }
+  }
+
+  function updateInstMeta(inst) {
+    if ($("is-meta-id")) $("is-meta-id").value = inst.id || "—";
+    if ($("is-meta-py")) $("is-meta-py").value = inst.python_bin || "/usr/bin/python3";
+    if ($("is-meta-status")) $("is-meta-status").textContent = stInfo(inst.status)[0];
+    if ($("is-meta-created")) $("is-meta-created").textContent = inst.created_at ? new Date(inst.created_at * 1000).toLocaleString("ru-RU") : "—";
+    if ($("is-meta-updated")) $("is-meta-updated").textContent = inst.updated_at ? new Date(inst.updated_at * 1000).toLocaleString("ru-RU") : "—";
+    if ($("is-meta-restarts")) $("is-meta-restarts").textContent = String(inst.restarts || 0);
+    if ($("is-meta-res")) $("is-meta-res").textContent = `${inst.cpu_quota_pct || 50}% / ${inst.mem_limit_mb || 256} МБ`;
+    if ($("is-meta-disk")) $("is-meta-disk").textContent = `${inst.tasks_max || 64} / ${inst.disk_limit_mb || 1024} МБ`;
+    if ($("is-meta-venv")) $("is-meta-venv").textContent = inst.has_venv ? "Изолированный venv" : "Системный Python";
+    if ($("is-meta-commit")) $("is-meta-commit").textContent = inst.curr_commit ? inst.curr_commit.slice(0, 8) : "—";
+    if ($("is-dl-logs")) $("is-dl-logs").href = `/api/instances/${inst.id}/logs/download`;
   }
 
   function closeInstance() {
@@ -264,7 +328,6 @@
     stopLog(); S.id = null; S.cur = null; S.editPath = null; editor.setDirty(false);
     $("srv-detail-view").classList.add("hidden");
     $("srv-list-view").classList.remove("hidden");
-    $("nav-inst-section").classList.add("hidden");
     B.setSidebarActive('#side-nav .nav-item[data-tab="servers"]');
     refresh();
   }
@@ -292,6 +355,7 @@
     $("cn-ram").textContent = B.fmtBytes(inst.mem_bytes || 0, 1);
     $("cn-disk").textContent = B.fmtBytes(inst.disk_bytes || 0, 1);
     $("su-venv").textContent = inst.has_venv ? "Изолированный venv" : "Системный Python 3";
+    updateInstMeta(inst);
   }
 
   async function power(act) {
@@ -311,7 +375,6 @@
     $("sd-subhead").textContent = ({ console: "console", files: "files", startup: "startup", env: "env", settings: "settings" })[sub] || sub;
     for (const b of $("srv-subnav").querySelectorAll(".it-btn")) b.classList.toggle("active", b.dataset.sub === sub);
     for (const k of ["console", "files", "startup", "env", "settings"]) $(`sub-${k}`).classList.toggle("hidden", k !== sub);
-    if (S.id) B.setSidebarActive(`#nav-inst-section .nav-item[data-sub="${sub}"]`);
     if (sub !== "console") stopLog();
     if (sub === "console") { startLog(); setTimeout(loadInstHistory, 40); }
     else if (sub === "files") {
@@ -518,6 +581,7 @@
       const r = await B.api(`/api/instances/${S.id}/env`);
       S.env = (r.items || []).map((x) => ({ key: x.key, value: x.is_secret ? "" : x.value, masked: x.masked, is_secret: x.is_secret, keep_existing: x.is_secret }));
       renderEnv();
+      if ($("env-raw-area")) $("env-raw-area").value = envItemsToRaw(S.env);
     } catch {}
   }
   const SECRET_KEY_MARKERS = ["TOKEN", "SECRET", "KEY", "PASS", "DATABASE_URL", "DSN", "URI"];
@@ -763,13 +827,57 @@
     } catch (e) { B.toast(e.message, true); }
   };
 
+  function envItemsToRaw(items) {
+    return items.filter((it) => it.key).map((it) => `${it.key}=${it.keep_existing ? "__KEEP__" : it.value}`).join("\n");
+  }
+  function parseRawEnv(text) {
+    const out = [];
+    for (const raw of String(text || "").split(/\r?\n/)) {
+      const ln = raw.trim();
+      if (!ln || ln.startsWith("#") || !ln.includes("=")) continue;
+      const idx = ln.indexOf("=");
+      const key = ln.slice(0, idx).trim();
+      let val = ln.slice(idx + 1).trim();
+      if (val.length >= 2 && (val[0] === '"' || val[0] === "'") && val[val.length - 1] === val[0]) val = val.slice(1, -1);
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+      if (val === "__KEEP__") out.push({ key, value: "", masked: "", is_secret: isSecretKey(key), keep_existing: true });
+      else out.push({ key, value: val, masked: "", is_secret: isSecretKey(key), keep_existing: false });
+    }
+    return out;
+  }
+  function setEnvMode(mode) {
+    if (mode === S.envMode) return;
+    if (mode === "raw") {
+      $("env-raw-area").value = envItemsToRaw(S.env);
+    } else {
+      S.env = parseRawEnv($("env-raw-area").value);
+      renderEnv();
+    }
+    S.envMode = mode;
+    for (const b of $("env-mode").querySelectorAll("button")) b.classList.toggle("active", b.dataset.m === mode);
+    $("env-table-wrap").classList.toggle("hidden", mode !== "table");
+    $("env-raw-wrap").classList.toggle("hidden", mode !== "raw");
+    $("env-add").classList.toggle("hidden", mode !== "table");
+  }
+  $("env-mode").onclick = (e) => { const b = e.target.closest("button"); if (b) setEnvMode(b.dataset.m); };
   $("env-add").onclick = () => { S.env.push({ key: "", value: "", masked: "", is_secret: false, keep_existing: false }); renderEnv(); };
   $("env-save").onclick = async () => {
-    try { await B.api(`/api/instances/${S.id}/env`, { method: "PUT", json: { items: S.env } }); B.toast(".env сохранён"); loadEnv(); } catch (e) { B.toast(e.message, true); }
+    const items = S.envMode === "raw" ? parseRawEnv($("env-raw-area").value) : S.env;
+    try {
+      await B.api(`/api/instances/${S.id}/env`, { method: "PUT", json: { items } });
+      B.toast(".env сохранён");
+      await loadEnv();
+      if (S.envMode === "raw") $("env-raw-area").value = envItemsToRaw(S.env);
+    } catch (e) { B.toast(e.message, true); }
   };
 
   $("is-save").onclick = async () => {
-    try { const r = await B.api(`/api/instances/${S.id}`, { method: "PATCH", json: { name: $("is-name").value.trim(), description: $("is-desc").value.trim() } }); S.cur = r; renderHeader(r); $("nav-inst-label").textContent = r.name.toUpperCase(); B.toast("Сохранено"); } catch (e) { B.toast(e.message, true); }
+    try { const r = await B.api(`/api/instances/${S.id}`, { method: "PATCH", json: { name: $("is-name").value.trim(), description: $("is-desc").value.trim() } }); S.cur = r; renderHeader(r); updateInstMeta(r); B.toast("Сохранено"); } catch (e) { B.toast(e.message, true); }
+  };
+  if ($("is-clear-logs")) $("is-clear-logs").onclick = async () => {
+    if (!S.id) return;
+    await B.api(`/api/instances/${S.id}/logs/clear`, { method: "POST", json: {} });
+    S.lines = []; renderConsole(); B.toast("Логи очищены");
   };
   $("is-clone").onclick = async () => {
     const nm = prompt("Название клона:", `${S.cur?.name || "Bot"} (copy)`);

@@ -107,54 +107,31 @@
             <span class="nav-title">Настройки панели</span>
           </button>
 
-          <div id="nav-inst-section" class="nav-inst-section hidden">
-            <div class="nav-group-label" id="nav-inst-label">КОНТЕЙНЕР</div>
-            <button type="button" class="nav-item" data-sub="console">
-              <span class="nav-num">04</span>
-              <span class="nav-title">Console</span>
-            </button>
-            <button type="button" class="nav-item" data-sub="files">
-              <span class="nav-num">05</span>
-              <span class="nav-title">Files</span>
-            </button>
-            <button type="button" class="nav-item" data-sub="startup">
-              <span class="nav-num">06</span>
-              <span class="nav-title">Startup</span>
-            </button>
-            <button type="button" class="nav-item" data-sub="env">
-              <span class="nav-num">07</span>
-              <span class="nav-title">Env</span>
-            </button>
-            <button type="button" class="nav-item" data-sub="settings">
-              <span class="nav-num">08</span>
-              <span class="nav-title">Параметры</span>
-            </button>
-          </div>
-
           <div id="nav-quick-list" class="nav-quick-list"></div>
         </div>
       </nav>
-
-      <!-- Block 3: Bottom Action Card -->
-      <div class="side-card cta-card">
-        <span class="cta-sub">Новый контейнер</span>
-        <strong class="cta-title">Чистый Python без шаблонов</strong>
-        <button type="button" class="pill-cta" id="side-create-btn">
-          <span>Создать сервер</span>
-          <span class="arrow">↗</span>
-        </button>
-      </div>
     </aside>
 
     <!-- Mobile Top Bar -->
     <div class="mobile-bar">
       <strong>BotDactyl</strong>
-      <button type="button" class="pill-cta sm" id="mobile-menu-btn">Меню</button>
+      <div class="inline-actions">
+        <button type="button" class="theme-btn sm" id="mobile-theme-btn" title="Переключить тему">◐</button>
+        <button type="button" class="pill-cta sm" id="mobile-menu-btn">Меню</button>
+      </div>
     </div>
 
     <!-- Main Content Column -->
     <main class="main-col">
-      <div class="top-rule"></div>
+      <div class="top-bar">
+        <span class="top-bar-hint sub-note">BotDactyl Control</span>
+        <div class="inline-actions">
+          <button type="button" class="theme-btn" id="btn-theme" title="Переключить тему (Светлая / Тёмная)">
+            <span class="theme-icon" id="theme-icon" aria-hidden="true">☀</span>
+            <span id="theme-label">Светлая тема</span>
+          </button>
+        </div>
+      </div>
 
       <!-- ==================== TAB: SERVERS ==================== -->
       <div id="tab-servers" class="view-panel active">
@@ -436,12 +413,26 @@
               <div class="box-head">
                 <div>
                   <span class="micro-label">ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ</span>
-                  <p class="sub-note">Токены, ключи и пароли скрываются в интерфейсе и логах, права файла <code>0600</code>.</p>
+                  <p class="sub-note">Заполняй вручную таблицей или вставь готовый текст <code>.env</code> целиком. Секреты шифруются в базе и скрываются в логах.</p>
                 </div>
-                <button type="button" class="outline-btn sm" id="env-add">+ Переменная</button>
+                <div class="inline-actions wrap">
+                  <div class="seg" id="env-mode">
+                    <button type="button" class="active" data-m="table">Таблица</button>
+                    <button type="button" data-m="raw">Текст .env</button>
+                  </div>
+                  <button type="button" class="outline-btn sm" id="env-add">+ Переменная</button>
+                </div>
               </div>
-              <div id="env-rows" class="env-list"></div>
-              <div><button type="button" class="pill-cta sm" id="env-save"><span>Сохранить .env</span><span class="arrow">↗</span></button></div>
+              <div id="env-table-wrap" class="form-stack">
+                <div id="env-rows" class="env-list"></div>
+              </div>
+              <div id="env-raw-wrap" class="form-stack hidden">
+                <p class="sub-note">Формат: <code>KEY=value</code> (по одной на строку). Существующие секреты помечены <code>__KEEP__</code> — не трогай их, чтобы сохранить, или замени новым значением.</p>
+                <textarea id="env-raw-area" class="code-area mono" rows="10" placeholder="BOT_TOKEN=123456:ABC...&#10;DEBUG=0&#10;LOG_LEVEL=INFO" spellcheck="false"></textarea>
+              </div>
+              <div class="inline-actions wrap">
+                <button type="button" class="pill-cta sm" id="env-save"><span>Сохранить .env</span><span class="arrow">↗</span></button>
+              </div>
             </div>
           </section>
 
@@ -449,19 +440,44 @@
           <section id="sub-settings" class="sub-panel hidden">
             <div class="split-2">
               <div class="surface-box form-stack">
-                <span class="micro-label">МЕТАДАННЫЕ</span>
-                <label class="field"><span>Название</span><input type="text" id="is-name"></label>
-                <label class="field"><span>Описание</span><input type="text" id="is-desc" placeholder="Опционально"></label>
-                <div><button type="button" class="pill-cta sm" id="is-save"><span>Сохранить</span><span class="arrow">↗</span></button></div>
-              </div>
-              <div class="surface-box form-stack">
-                <span class="micro-label">ОБСЛУЖИВАНИЕ</span>
-                <p class="sub-note">Сброс удалит текущее окружение <code>venv</code> — при следующей установке пакетов оно создастся заново.</p>
-                <div class="inline-actions wrap">
-                  <button type="button" class="outline-btn accent" id="is-clone">Клонировать</button>
-                  <button type="button" class="outline-btn warn" id="is-reset-venv">Сбросить venv</button>
-                  <button type="button" class="outline-btn danger" id="is-delete">Удалить сервер</button>
+                <span class="micro-label">ОСНОВНЫЕ ПАРАМЕТРЫ</span>
+                <label class="field"><span>Название контейнера</span><input type="text" id="is-name"></label>
+                <label class="field"><span>Описание</span><input type="text" id="is-desc" placeholder="Назначение бота, владелец или заметки"></label>
+                <div class="split-2">
+                  <label class="field"><span>ID контейнера</span><input type="text" id="is-meta-id" class="mono" readonly></label>
+                  <label class="field"><span>Версия Python</span><input type="text" id="is-meta-py" class="mono" readonly></label>
                 </div>
+                <div><button type="button" class="pill-cta sm" id="is-save"><span>Сохранить изменения</span><span class="arrow">↗</span></button></div>
+              </div>
+
+              <div class="surface-box form-stack">
+                <span class="micro-label">СВЕДЕНИЯ О КОНТЕЙНЕРЕ</span>
+                <dl class="kv-grid">
+                  <div><dt>Статус</dt><dd id="is-meta-status" class="mono">—</dd></div>
+                  <div><dt>Создан</dt><dd id="is-meta-created">—</dd></div>
+                  <div><dt>Обновлён</dt><dd id="is-meta-updated">—</dd></div>
+                  <div><dt>Рестарты</dt><dd id="is-meta-restarts" class="mono">0</dd></div>
+                  <div><dt>Лимит CPU / RAM</dt><dd id="is-meta-res" class="mono">—</dd></div>
+                  <div><dt>Лимит Tasks / Диск</dt><dd id="is-meta-disk" class="mono">—</dd></div>
+                  <div><dt>Окружение</dt><dd id="is-meta-venv">—</dd></div>
+                  <div><dt>Git коммит</dt><dd id="is-meta-commit" class="mono">—</dd></div>
+                </dl>
+              </div>
+            </div>
+
+            <div class="surface-box form-stack">
+              <div class="box-head">
+                <div>
+                  <span class="micro-label">ОБСЛУЖИВАНИЕ И ОПАСНЫЕ ДЕЙСТВИЯ</span>
+                  <p class="sub-note">Клонирование создаёт копию файлов, <code>.env</code> и лимитов. Сброс <code>venv</code> удалит только установленные пакеты Python.</p>
+                </div>
+              </div>
+              <div class="inline-actions wrap">
+                <button type="button" class="outline-btn accent" id="is-clone">Клонировать бота</button>
+                <a class="outline-btn" id="is-dl-logs" href="#" download>Скачать логи</a>
+                <button type="button" class="outline-btn" id="is-clear-logs">Очистить логи</button>
+                <button type="button" class="outline-btn warn" id="is-reset-venv">Сбросить venv</button>
+                <button type="button" class="outline-btn danger" id="is-delete">Удалить сервер</button>
               </div>
             </div>
           </section>
@@ -852,45 +868,54 @@
 
         <!-- Settings: System & Updates -->
         <section id="setsub-system" class="sub-panel hidden">
-          <div class="split-2">
-            <div class="surface-box form-stack">
-              <div class="box-head">
-                <div>
-                  <span class="micro-label">ОБНОВЛЕНИЯ ИЗ GITHUB</span>
-                  <p class="sub-note">Репозиторий: <span id="sys-repo" class="mono">—</span></p>
-                </div>
-                <span class="state-chip"><i class="s-dot" id="upd-dot"></i><span id="sys-cur-ver" class="mono">v—</span></span>
-              </div>
-              <dl class="kv-grid">
-                <div><dt>Текущая версия</dt><dd id="upd-cur" class="mono">—</dd></div>
-                <div><dt>Последняя проверка</dt><dd id="upd-checked">—</dd></div>
-              </dl>
-              <div id="upd-status-box" class="alert hidden"></div>
-              <div id="upd-notes-wrap" class="form-stack hidden">
-                <span class="micro-label" id="upd-notes-title">СПИСОК ИЗМЕНЕНИЙ</span>
-                <pre id="upd-notes" class="console mono" style="min-height:110px;max-height:260px;"></pre>
+          <div class="surface-box form-stack">
+            <div class="box-head">
+              <div>
+                <span class="micro-label">ОБНОВЛЕНИЯ BOTDACTYL</span>
+                <p class="sub-note">Репозиторий: <span id="sys-repo" class="mono">—</span> · Последняя проверка: <span id="upd-checked">—</span></p>
               </div>
               <div class="inline-actions wrap">
+                <span class="state-chip"><i class="s-dot" id="upd-dot"></i><span id="sys-cur-ver" class="mono">v—</span></span>
                 <button type="button" class="outline-btn accent" id="btn-check-updates">Проверить обновления</button>
                 <button type="button" class="pill-cta sm hidden" id="btn-install-update"><span>Обновить</span><span class="arrow">↗</span></button>
               </div>
-              <div id="upd-progress-wrap" class="form-stack hidden">
-                <span class="micro-label" id="upd-progress-title">ХОД ОБНОВЛЕНИЯ</span>
-                <pre id="upd-log" class="console mono" style="min-height:110px;max-height:240px;"></pre>
-              </div>
             </div>
 
-            <div class="surface-box">
-              <div class="box-head"><span class="micro-label">СВЕДЕНИЯ О СЕРВЕРЕ</span></div>
-              <dl class="kv-grid">
-                <div><dt>Hostname</dt><dd id="sys-host" class="mono">—</dd></div>
-                <div><dt>ОС</dt><dd id="sys-os">—</dd></div>
-                <div><dt>Ядро</dt><dd id="sys-kernel" class="mono">—</dd></div>
-                <div><dt>Архитектура</dt><dd id="sys-arch" class="mono">—</dd></div>
-                <div><dt>Python</dt><dd id="sys-python" class="mono">—</dd></div>
-                <div><dt>Домен</dt><dd id="sys-domain" class="mono">—</dd></div>
-              </dl>
+            <div class="upd-summary-row">
+              <div id="upd-status-box" class="alert hidden"></div>
+              <span class="sub-note mono hidden" id="upd-cur">v—</span>
             </div>
+
+            <!-- Rendered release changelog directly in flow (not cramped in a corner console box) -->
+            <div id="upd-notes-wrap" class="upd-changelog hidden">
+              <div class="micro-label" id="upd-notes-title">ЧТО ИЗМЕНИЛОСЬ</div>
+              <div id="upd-notes" class="upd-notes-body"></div>
+            </div>
+
+            <!-- Clean update progress banner + collapsible technical log -->
+            <div id="upd-progress-wrap" class="upd-progress hidden">
+              <div class="box-head" style="margin-bottom:0;">
+                <div class="box-title-row">
+                  <i class="s-dot" id="upd-progress-dot"></i>
+                  <strong id="upd-progress-title">Статус обновления</strong>
+                  <span class="sub-note" id="upd-progress-msg"></span>
+                </div>
+                <button type="button" class="outline-btn sm" id="upd-log-toggle">Показать лог</button>
+              </div>
+              <pre id="upd-log" class="console mono hidden" style="min-height:90px;max-height:240px;margin-top:10px;"></pre>
+            </div>
+          </div>
+
+          <div class="surface-box">
+            <div class="box-head"><span class="micro-label">СВЕДЕНИЯ О СЕРВЕРЕ</span></div>
+            <dl class="kv-grid">
+              <div><dt>Hostname</dt><dd id="sys-host" class="mono">—</dd></div>
+              <div><dt>ОС</dt><dd id="sys-os">—</dd></div>
+              <div><dt>Ядро</dt><dd id="sys-kernel" class="mono">—</dd></div>
+              <div><dt>Архитектура</dt><dd id="sys-arch" class="mono">—</dd></div>
+              <div><dt>Python</dt><dd id="sys-python" class="mono">—</dd></div>
+              <div><dt>Домен</dt><dd id="sys-domain" class="mono">—</dd></div>
+            </dl>
           </div>
         </section>
       </div>

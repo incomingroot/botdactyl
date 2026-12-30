@@ -14,8 +14,9 @@ from updater import is_newer_version, read_current_version  # noqa: E402
 
 class Release102Tests(unittest.TestCase):
     def test_version_102_and_changelog(self) -> None:
+        from updater import parse_semver
         ver = read_current_version(ROOT)
-        self.assertEqual(ver, "1.0.2")
+        self.assertGreaterEqual(parse_semver(ver), parse_semver("1.0.2"))
         self.assertTrue(is_newer_version("1.0.2", "1.0.1"))
         self.assertFalse(is_newer_version("1.0.1", "1.0.2"))
         cl = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")

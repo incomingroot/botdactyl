@@ -1,7 +1,21 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const state = { csrf: "", tab: "servers", hist: [], dbHist: [], range: 120, dbRange: "", procSort: "cpu", svcFilter: "all", portScope: "all", portQuery: "", paused: false, sse: null, latest: null, toastTimer: null, charts: {}, role: "admin", version: "" };
+  const state = { csrf: "", tab: "servers", hist: [], dbHist: [], range: 120, dbRange: "", procSort: "cpu", svcFilter: "all", portScope: "all", portQuery: "", paused: false, sse: null, latest: null, toastTimer: null, charts: {}, chartHover: {}, role: "admin", version: "", theme: "dark" };
+
+  function applyTheme(theme) {
+    state.theme = theme === "light" ? "light" : "dark";
+    if (state.theme === "light") document.documentElement.setAttribute("data-theme", "light");
+    else document.documentElement.removeAttribute("data-theme");
+    try { localStorage.setItem("bd_theme", state.theme); } catch {}
+    const icon = $("theme-icon");
+    const lbl = $("theme-label");
+    if (icon) icon.textContent = state.theme === "light" ? "☾" : "☀";
+    if (lbl) lbl.textContent = state.theme === "light" ? "Тёмная тема" : "Светлая тема";
+    if (state.tab === "vps") setTimeout(drawCharts, 10);
+    if (window.BD && typeof window.BD.onThemeChange === "function") window.BD.onThemeChange(state.theme);
+  }
+  applyTheme((() => { try { return localStorage.getItem("bd_theme") || "dark"; } catch { return "dark"; } })());
 
   function el(tag, cls, txt) {
     const n = document.createElement(tag);
@@ -110,6 +124,7 @@
     },
     getInstances: () => [],
     openInstanceById: null,
+    onThemeChange: null,
     onServers: null,
     onLeaveServers: null,
     onInstanceSub: null,
@@ -384,24 +399,79 @@
     } catch {}
   }
 
+  function renderChangelog(container, text) {
+    container.textContent = "";
+    const lines = String(text || "").split(/\r?\n/);
+    let curUl = null;
+    const appendRich = (parent, raw) => {
+      const parts = raw.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+      for (const part of parts) {
+        if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+          parent.appendChild(el("strong", "", part.slice(2, -2)));
+        } else if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+          parent.appendChild(el("code", "", part.slice(1, -1)));
+        } else if (part) {
+          parent.appendChild(document.createTextNode(part));
+        }
+      }
+    };
+    for (const raw of lines) {
+      const ln = raw.trim();
+      if (!ln) { curUl = null; continue; }
+      if (/^#{1,4}\s+/.test(ln)) {
+        curUl = null;
+        container.appendChild(el("h4", "", ln.replace(/^#{1,4}\s+/, "")));
+      } else if (/^[-*•]\s+/.test(ln)) {
+        if (!curUl) {
+          curUl = el("ul", "");
+          container.appendChild(curUl);
+        }
+        const li = el("li", "");
+        appendRich(li, ln.replace(/^[-*•]\s+/, ""));
+        curUl.appendChild(li);
+      } else {
+        curUl = null;
+        const p = el("div", "");
+        appendRich(p, ln);
+        container.appendChild(p);
+      }
+    }
+    if (!container.childNodes.length) {
+      container.textContent = "Описание релиза не указано.";
+    }
+  }
+
   let updPollTimer = null;
   function renderUpdateProgress(st) {
     const wrap = $("upd-progress-wrap");
     const title = $("upd-progress-title");
+    const msgEl = $("upd-progress-msg");
+    const dotEl = $("upd-progress-dot");
     const logEl = $("upd-log");
+    const togBtn = $("upd-log-toggle");
     if (!st || st.state === "idle") {
       wrap.classList.add("hidden");
       return;
     }
     wrap.classList.remove("hidden");
     const labels = {
-      running: "ОБНОВЛЕНИЕ ВЫПОЛНЯЕТСЯ…",
-      succeeded: "ОБНОВЛЕНИЕ ЗАВЕРШЕНО",
-      rolled_back: "ВЫПОЛНЕН АВТОМАТИЧЕСКИЙ ОТКАТ",
-      failed: "ОШИБКА ОБНОВЛЕНИЯ",
+      running: ["Обновление выполняется…", "warn"],
+      succeeded: ["Обновление завершено", "ok"],
+      rolled_back: ["Выполнен автоматический откат", "warn"],
+      failed: ["Ошибка обновления", "err"],
     };
-    title.textContent = labels[st.state] || "СТАТУС ОБНОВЛЕНИЯ";
+    const [lbl, dotCls] = labels[st.state] || ["Статус обновления", ""];
+    title.textContent = lbl;
+    if (dotEl) dotEl.className = `s-dot ${dotCls}`;
+    if (msgEl) msgEl.textContent = st.version ? `v${st.version}` : (st.message || "");
     logEl.textContent = Array.isArray(st.log) && st.log.length ? st.log.join("\n") : (st.message || "");
+    // Keep log collapsed on success, open when running or failed
+    if (st.state === "running" || st.state === "failed" || st.state === "rolled_back") {
+      logEl.classList.remove("hidden");
+      if (togBtn) togBtn.textContent = "Скрыть лог";
+    } else if (togBtn && logEl.classList.contains("hidden")) {
+      togBtn.textContent = "Показать лог";
+    }
     logEl.scrollTop = logEl.scrollHeight;
   }
 
@@ -449,9 +519,8 @@
       box.className = "alert alert-ok";
       box.textContent = res.message || `Доступна новая версия v${res.latest_version}`;
       dot.className = "s-dot warn";
-      notesTitle.textContent = `ИЗМЕНЕНИЯ В V${res.latest_version}`;
-      // Strictly escaped plain text via textContent
-      notes.textContent = res.notes || "Описание релиза не указано.";
+      notesTitle.textContent = `ЧТО ИЗМЕНИЛОСЬ В V${res.latest_version}`;
+      renderChangelog(notes, res.notes || "Описание релиза не указано.");
       notesWrap.classList.remove("hidden");
       installBtn.classList.remove("hidden");
       installBtn.dataset.version = res.latest_version || "";
@@ -459,6 +528,11 @@
       box.className = "alert alert-ok";
       box.textContent = res.message || "Установлена последняя версия";
       dot.className = "s-dot ok";
+      if (res.notes) {
+        notesTitle.textContent = `ИЗМЕНЕНИЯ В ТЕКУЩЕЙ ВЕРСИИ V${res.latest_version || state.version}`;
+        renderChangelog(notes, res.notes);
+        notesWrap.classList.remove("hidden");
+      }
     } else if (res.status === "no_releases") {
       box.className = "alert";
       box.style.borderColor = "rgba(255,255,255,0.14)";
@@ -600,16 +674,52 @@
   }
 
   function initCharts() {
-    const mk = (id, fixedMax, series, fmtY) => ({ c: $(id), fixedMax, series, fmtY });
+    const mk = (key, id, fixedMax, series, fmtY) => {
+      const c = $(id);
+      if (!c || !c.parentElement) return { key, c, fixedMax, series, fmtY, tt: null };
+      let tt = c.parentElement.querySelector(".chart-tooltip");
+      if (!tt) {
+        tt = el("div", "chart-tooltip hidden");
+        c.parentElement.appendChild(tt);
+      }
+      if (!c.dataset.hoverBound) {
+        c.dataset.hoverBound = "1";
+        c.addEventListener("mousemove", (e) => {
+          const pts = state.dbRange ? state.dbHist : state.hist.slice(-state.range);
+          if (!pts.length) return;
+          const rect = c.getBoundingClientRect();
+          const mx = e.clientX - rect.left;
+          const pL = 76, pR = 14, pw = rect.width - pL - pR;
+          if (pw <= 0 || mx < pL - 8 || mx > pL + pw + 8) {
+            state.chartHover[key] = null;
+            tt.classList.add("hidden");
+            drawCharts();
+            return;
+          }
+          const ratio = Math.max(0, Math.min(1, (mx - pL) / pw));
+          const idx = pts.length === 1 ? 0 : Math.round(ratio * (pts.length - 1));
+          state.chartHover[key] = idx;
+          drawCharts();
+        });
+        c.addEventListener("mouseleave", () => {
+          state.chartHover[key] = null;
+          tt.classList.add("hidden");
+          drawCharts();
+        });
+      }
+      return { key, c, fixedMax, series, fmtY, tt };
+    };
     state.charts = {
-      cpu: mk("ch-cpu", 100, [{ k: "cpu", col: "--chart-a" }, { k: "ram", col: "--chart-b" }], (v) => `${Math.round(v)}%`),
-      net: mk("ch-net", 0, [{ k: "rx_bps", col: "--chart-a" }, { k: "tx_bps", col: "--chart-c" }], (v) => fmtRate(v)),
-      disk: mk("ch-disk", 0, [{ k: "disk_read_bps", col: "--chart-d" }, { k: "disk_write_bps", col: "--chart-b" }], (v) => fmtRate(v)),
+      cpu: mk("cpu", "ch-cpu", 100, [{ k: "cpu", label: "CPU", col: "--chart-a" }, { k: "ram", label: "RAM", col: "--chart-b" }], (v) => `${v.toFixed(1)}%`),
+      net: mk("net", "ch-net", 0, [{ k: "rx_bps", label: "RX ↓", col: "--chart-a" }, { k: "tx_bps", label: "TX ↑", col: "--chart-c" }], (v) => fmtRate(v)),
+      disk: mk("disk", "ch-disk", 0, [{ k: "disk_read_bps", label: "Read", col: "--chart-d" }, { k: "disk_write_bps", label: "Write", col: "--chart-b" }], (v) => fmtRate(v)),
     };
   }
 
   function drawCharts() {
     const pts = state.dbRange ? state.dbHist : state.hist.slice(-state.range);
+    const gridCol = css("--chart-grid") || "rgba(255,255,255,0.075)";
+    const monoFont = css("--font-mono") || "ui-monospace, monospace";
     for (const ch of Object.values(state.charts)) {
       const c = ch.c;
       if (!c || !c.parentElement) continue;
@@ -621,32 +731,34 @@
       const pL = 76, pR = 14, pT = 12, pB = 22, pw = w - pL - pR, ph = h - pT - pB;
       let maxV = ch.fixedMax || 0;
       if (!maxV) { for (const p of pts) for (const s of ch.series) maxV = Math.max(maxV, p[s.k] || 0); maxV = Math.max(4096, maxV * 1.25); }
-      ctx.font = "11px ui-monospace, monospace"; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+      ctx.font = `11px ${monoFont}`; ctx.textAlign = "right"; ctx.textBaseline = "middle";
       for (let i = 0; i <= 4; i++) {
         const y = pT + ph * (1 - i / 4);
-        ctx.strokeStyle = "rgba(255,255,255,0.065)";
+        ctx.strokeStyle = gridCol;
         ctx.setLineDash(i === 0 ? [] : [3, 4]);
         ctx.beginPath(); ctx.moveTo(pL, y); ctx.lineTo(pL + pw, y); ctx.stroke();
-        ctx.fillStyle = css("--text-3"); ctx.fillText(ch.fmtY(maxV * (i / 4)), pL - 8, y);
+        ctx.fillStyle = css("--text-3");
+        const yLbl = ch.fixedMax ? `${Math.round(maxV * (i / 4))}%` : ch.fmtY(maxV * (i / 4));
+        ctx.fillText(yLbl, pL - 8, y);
       }
       ctx.setLineDash([]);
-      if (!pts.length) continue;
+      if (!pts.length) { if (ch.tt) ch.tt.classList.add("hidden"); continue; }
       const xAt = (i) => pts.length === 1 ? pL + pw : pL + (i / (pts.length - 1)) * pw;
       const yAt = (v) => pT + ph * (1 - Math.max(0, Math.min(maxV, v)) / maxV);
       for (const s of ch.series) {
         const col = css(s.col);
         const grad = ctx.createLinearGradient(0, pT, 0, pT + ph);
-        grad.addColorStop(0, col + "2a"); grad.addColorStop(1, col + "00");
+        grad.addColorStop(0, col + "2d"); grad.addColorStop(1, col + "00");
         ctx.beginPath(); ctx.moveTo(xAt(0), pT + ph);
         pts.forEach((p, i) => ctx.lineTo(xAt(i), yAt(p[s.k] || 0)));
         ctx.lineTo(xAt(pts.length - 1), pT + ph); ctx.closePath(); ctx.fillStyle = grad; ctx.fill();
 
-        ctx.beginPath(); ctx.strokeStyle = col; ctx.lineWidth = 1.8; ctx.lineJoin = "round";
+        ctx.beginPath(); ctx.strokeStyle = col; ctx.lineWidth = 1.9; ctx.lineJoin = "round";
         pts.forEach((p, i) => i === 0 ? ctx.moveTo(xAt(i), yAt(p[s.k] || 0)) : ctx.lineTo(xAt(i), yAt(p[s.k] || 0)));
         ctx.stroke();
       }
       // Subtle X-axis timestamps (first / mid / last)
-      ctx.font = "10.5px " + (css("--font-mono") || "ui-monospace, monospace");
+      ctx.font = `10.5px ${monoFont}`;
       ctx.fillStyle = css("--text-3");
       ctx.textBaseline = "top";
       const fmtX = (ts) => {
@@ -661,6 +773,41 @@
         ctx.textAlign = pos === 0 ? "left" : (pos === idxs.length - 1 ? "right" : "center");
         ctx.fillText(fmtX(p.ts), xAt(idx), pT + ph + 5);
       });
+
+      // Interactive hover crosshair + dots + floating tooltip
+      const hIdx = state.chartHover[ch.key];
+      if (ch.tt && hIdx !== null && hIdx !== undefined && pts[hIdx]) {
+        const hp = pts[hIdx];
+        const hx = xAt(hIdx);
+        ctx.strokeStyle = css("--border-strong") || "rgba(255,255,255,0.35)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(hx, pT); ctx.lineTo(hx, pT + ph); ctx.stroke();
+        ctx.setLineDash([]);
+        ch.tt.textContent = "";
+        const tsStr = hp.ts ? new Date(hp.ts * 1000).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";
+        ch.tt.appendChild(el("span", "tt-time mono", tsStr));
+        for (const s of ch.series) {
+          const val = hp[s.k] || 0;
+          const hy = yAt(val);
+          const col = css(s.col);
+          ctx.fillStyle = col;
+          ctx.beginPath(); ctx.arc(hx, hy, 4, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = css("--bg"); ctx.lineWidth = 1.5; ctx.stroke();
+          const row = el("div", "tt-row mono");
+          const dot = el("i", "tt-dot");
+          dot.style.background = col;
+          row.append(dot, el("span", "", `${s.label}: ${ch.fmtY(val)}`));
+          ch.tt.appendChild(row);
+        }
+        ch.tt.classList.remove("hidden");
+        const flipLeft = hx > w * 0.65;
+        ch.tt.style.left = flipLeft ? `${Math.max(8, hx - 12)}px` : `${Math.min(w - 14, hx)}px`;
+        ch.tt.style.transform = flipLeft ? "translate(-100%, -50%)" : "translate(12px, -50%)";
+        ch.tt.style.top = `${pT + ph * 0.35}px`;
+      } else if (ch.tt) {
+        ch.tt.classList.add("hidden");
+      }
     }
   }
 
@@ -724,7 +871,14 @@
   };
   $("btn-logout").onclick = async () => { try { await api("/api/auth/logout", { method: "POST", json: {} }); } catch {} showLogin(); };
   $("mobile-menu-btn").onclick = () => document.querySelector(".sidebar").classList.toggle("open");
-  $("side-create-btn").onclick = () => { document.querySelector(".sidebar").classList.remove("open"); if (window.BD.openCreateModal) window.BD.openCreateModal(); };
+  if ($("btn-theme")) $("btn-theme").onclick = () => applyTheme(state.theme === "light" ? "dark" : "light");
+  if ($("mobile-theme-btn")) $("mobile-theme-btn").onclick = () => applyTheme(state.theme === "light" ? "dark" : "light");
+  if ($("upd-log-toggle")) $("upd-log-toggle").onclick = () => {
+    const logEl = $("upd-log");
+    const hide = !logEl.classList.contains("hidden");
+    logEl.classList.toggle("hidden", hide);
+    $("upd-log-toggle").textContent = hide ? "Показать лог" : "Скрыть лог";
+  };
 
   $("side-nav").addEventListener("click", (e) => {
     const b = e.target.closest(".nav-item");
