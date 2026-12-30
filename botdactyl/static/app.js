@@ -175,7 +175,46 @@
       $("sys-python").textContent = sys.python_version || "—";
       $("sys-domain").textContent = sys.domain || "—";
       renderUpdateState(sys.last_check || null);
+      renderUpdateProgress(sys.update_status || null);
     } catch {}
+  }
+
+  let updPollTimer = null;
+  function renderUpdateProgress(st) {
+    const wrap = $("upd-progress-wrap");
+    const title = $("upd-progress-title");
+    const logEl = $("upd-log");
+    if (!st || st.state === "idle") {
+      wrap.classList.add("hidden");
+      return;
+    }
+    wrap.classList.remove("hidden");
+    const labels = {
+      running: "ОБНОВЛЕНИЕ ВЫПОЛНЯЕТСЯ…",
+      succeeded: "ОБНОВЛЕНИЕ ЗАВЕРШЕНО",
+      rolled_back: "ВЫПОЛНЕН АВТОМАТИЧЕСКИЙ ОТКАТ",
+      failed: "ОШИБКА ОБНОВЛЕНИЯ",
+    };
+    title.textContent = labels[st.state] || "СТАТУС ОБНОВЛЕНИЯ";
+    logEl.textContent = Array.isArray(st.log) && st.log.length ? st.log.join("\n") : (st.message || "");
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function startUpdatePolling() {
+    clearInterval(updPollTimer);
+    updPollTimer = setInterval(async () => {
+      try {
+        const st = await api("/api/settings/system/update-status");
+        renderUpdateProgress(st);
+        if (st.state && st.state !== "running") {
+          clearInterval(updPollTimer);
+          updPollTimer = null;
+          if (st.state === "succeeded") toast("Панель обновлена — обнови страницу");
+        }
+      } catch {
+        // Panel restarts briefly during symlink switch — keep polling
+      }
+    }, 2000);
   }
 
   function renderUpdateState(res) {
@@ -464,10 +503,20 @@
     }
   };
 
-  $("btn-install-update").onclick = () => {
+  $("btn-install-update").onclick = async () => {
     const v = $("btn-install-update").dataset.version || "";
     if (!confirm(`Установить обновление v${v}? Будет создана резервная копия базы и произведён перезапуск панели.`)) return;
-    toast("Безопасная установка обновлений подключается на этапе 2");
+    const btn = $("btn-install-update");
+    btn.disabled = true;
+    try {
+      const res = await api("/api/settings/system/install-update", { method: "POST", json: {} });
+      renderUpdateProgress({ state: res.state, message: res.message, log: [res.message] });
+      startUpdatePolling();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
   };
   window.addEventListener("resize", () => { if (state.tab === "vps") drawCharts(); });
 

@@ -221,3 +221,33 @@ def check_github_release(
         "etag": raw_etag,
         "message": f"Доступна новая версия v{latest}" if has_update else "Установлена последняя версия",
     }
+
+
+def trigger_update_request(data_dir: Path, username: str) -> dict[str, Any]:
+    """Create a minimal trigger file watched by botdactyl-updater.path.
+
+    Security: never includes URLs, paths, or filenames from the panel.
+    """
+    upd_dir = data_dir / "updater"
+    upd_dir.mkdir(parents=True, exist_ok=True)
+    req_file = upd_dir / "request.json"
+    tmp_file = upd_dir / "request.json.tmp"
+    payload = {"requested_at": time.time(), "requested_by": str(username)[:48]}
+    tmp_file.write_text(json.dumps(payload), encoding="utf-8")
+    os.replace(str(tmp_file), str(req_file))
+    return {"state": "running", "message": "Запрос на обновление отправлен системной службе."}
+
+
+def read_update_status(data_dir: Path) -> dict[str, Any]:
+    upd_dir = data_dir / "updater"
+    status_file = upd_dir / "status.json"
+    if status_file.is_file():
+        try:
+            data = json.loads(status_file.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(data, dict):
+                return data
+        except (json.JSONDecodeError, OSError):
+            pass
+    if (upd_dir / "request.json").is_file():
+        return {"state": "running", "message": "Ожидаю запуск службы обновления…", "log": []}
+    return {"state": "idle", "message": "", "log": []}

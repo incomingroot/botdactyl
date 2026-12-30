@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch BotDactyl update request trigger
+
+[Path]
+PathExists=/var/lib/botdactyl/updater/request.json
+Unit=botdactyl-updater.service
+
+[Install]
+WantedBy=multi-user.target

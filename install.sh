@@ -133,9 +133,10 @@ if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
 else
   ok "Пользователь ${SERVICE_USER} уже существует"
 fi
-mkdir -p "$DATA_DIR/servers" "$INSTALL_DIR"
+mkdir -p "$DATA_DIR/servers" "$DATA_DIR/updater" "$DATA_DIR/backups" /opt/botdactyl-releases
 chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR"
-chmod 700 "$DATA_DIR" "$DATA_DIR/servers"
+chmod 700 "$DATA_DIR" "$DATA_DIR/servers" "$DATA_DIR/backups"
+chmod 750 "$DATA_DIR/updater"
 ok "Каталог данных: ${DATA_DIR} (0700)"
 
 # [4/8] Fetch / copy BotDactyl source files
@@ -159,15 +160,29 @@ else
   [ -n "$SRC_APP" ] && [ -f "$SRC_APP/server.py" ] || fail "В архиве не найдена папка botdactyl/server.py"
 fi
 
-rm -rf "${INSTALL_DIR:?}"/*
-cp -r "$SRC_APP"/* "$INSTALL_DIR"/
+REL_VER="1.0.0"
 if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/VERSION" ]; then
-  cp "$SCRIPT_DIR/VERSION" "$INSTALL_DIR/VERSION"
+  REL_VER="$(tr -d '[:space:]' < "$SCRIPT_DIR/VERSION")"
 elif [ -n "$TMP_SRC" ]; then
   VER_FILE="$(find "$TMP_SRC" -maxdepth 2 -type f -name VERSION | head -n1 || true)"
-  [ -n "$VER_FILE" ] && cp "$VER_FILE" "$INSTALL_DIR/VERSION"
+  [ -n "$VER_FILE" ] && REL_VER="$(tr -d '[:space:]' < "$VER_FILE")"
 fi
-mkdir -p /etc/botdactyl
+REL_DIR="/opt/botdactyl-releases/v${REL_VER}-$(date +%s)"
+mkdir -p "$REL_DIR"
+cp -r "$SRC_APP"/* "$REL_DIR"/
+echo "$REL_VER" > "$REL_DIR/VERSION"
+chown -R "root:$SERVICE_USER" "$REL_DIR"
+find "$REL_DIR" -type d -exec chmod 755 {} +
+find "$REL_DIR" -type f -exec chmod 644 {} +
+chmod 755 "$REL_DIR/server.py"
+# Convert legacy non-symlink dir if present, then atomically point symlink
+if [ -d "$INSTALL_DIR" ] && [ ! -L "$INSTALL_DIR" ]; then
+  mv "$INSTALL_DIR" "${INSTALL_DIR}.legacy-$(date +%s)"
+fi
+ln -sfn "$REL_DIR" "${INSTALL_DIR}.new"
+mv -Tf "${INSTALL_DIR}.new" "$INSTALL_DIR"
+
+mkdir -p /etc/botdactyl /usr/local/libexec
 cat > /etc/botdactyl/config.env <<EOF
 REPO=${REPO}
 BRANCH=${BRANCH}
@@ -175,11 +190,10 @@ DOMAIN=${DOMAIN}
 PUBLIC_IP=${PUBLIC_IP}
 EOF
 chmod 644 /etc/botdactyl/config.env
-chown -R "root:$SERVICE_USER" "$INSTALL_DIR"
-find "$INSTALL_DIR" -type d -exec chmod 755 {} +
-find "$INSTALL_DIR" -type f -exec chmod 644 {} +
-chmod 755 "$INSTALL_DIR/server.py"
-ok "Файлы установлены в ${INSTALL_DIR} (версия: $(cat "$INSTALL_DIR/VERSION" 2>/dev/null || echo 'unknown'))"
+cp "$REL_DIR/root/botdactyl-updater" /usr/local/libexec/botdactyl-updater
+chmod 755 /usr/local/libexec/botdactyl-updater
+chown root:root /usr/local/libexec/botdactyl-updater
+ok "Файлы установлены в ${REL_DIR} → ${INSTALL_DIR} (версия: ${REL_VER})"
 
 # [5/8] Initialize credentials & database
 step 5 "Настраиваю учётную запись администратора"
@@ -216,10 +230,14 @@ step 6 "Настраиваю systemd и Caddy (авто-HTTPS Let's Encrypt)"
 sed -e "s|__DOMAIN__|${DOMAIN}|g" -e "s|__IP__|${PUBLIC_IP}|g" \
   "$INSTALL_DIR/systemd/botdactyl.service" > /etc/systemd/system/botdactyl.service
 chmod 644 /etc/systemd/system/botdactyl.service
+cp "$INSTALL_DIR/systemd/botdactyl-updater.path" /etc/systemd/system/botdactyl-updater.path
+cp "$INSTALL_DIR/systemd/botdactyl-updater.service" /etc/systemd/system/botdactyl-updater.service
+chmod 644 /etc/systemd/system/botdactyl-updater.path /etc/systemd/system/botdactyl-updater.service
 systemctl daemon-reload
 systemctl enable botdactyl >/dev/null
+systemctl enable --now botdactyl-updater.path >/dev/null
 systemctl restart botdactyl
-ok "Сервис botdactyl запущен"
+ok "Сервис botdactyl и служба автообновлений (botdactyl-updater.path) запущены"
 
 if [ -f /etc/caddy/Caddyfile ] && [ ! -f /etc/caddy/Caddyfile.botdactyl.bak ]; then
   cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.botdactyl.bak

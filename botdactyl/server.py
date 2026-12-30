@@ -24,7 +24,13 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from instance_manager import InstanceManager, MAX_UPLOAD_BYTES
 from panel_db import DATA_DIR, PanelDB, RateLimiter, SESSION_TTL_SECONDS
-from updater import check_github_release, get_configured_repo, read_current_version
+from updater import (
+    check_github_release,
+    get_configured_repo,
+    read_current_version,
+    read_update_status,
+    trigger_update_request,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -709,7 +715,10 @@ class Handler(BaseHTTPRequestHandler):
                 "domain": PUBLIC_DOMAIN,
                 "ipv4": PUBLIC_IP_HINT,
                 "last_check": last_check,
+                "update_status": read_update_status(DATA_DIR),
             })
+        elif path == "/api/settings/system/update-status":
+            self._json(read_update_status(DATA_DIR))
         else:
             m = re.fullmatch(r"/api/instances/([a-z0-9]+)", path)
             if m:
@@ -794,6 +803,20 @@ class Handler(BaseHTTPRequestHandler):
                     panel_db.set_setting("update_etag", new_etag)
                 panel_db.set_setting("update_cache_json", json.dumps(res, ensure_ascii=False))
                 return res
+            self._exec(act); return
+        if path == "/api/settings/system/install-update":
+            def act():
+                # Strictly ignore any body parameters — root updater reads config.env itself
+                cache_raw = panel_db.get_setting("update_cache_json", "")
+                if not cache_raw:
+                    raise ValueError("Сначала выполните проверку обновлений")
+                try:
+                    cached = json.loads(cache_raw)
+                except json.JSONDecodeError:
+                    raise ValueError("Сначала выполните проверку обновлений")
+                if cached.get("status") != "update_available":
+                    raise ValueError("Новой версии для установки не найдено")
+                return trigger_update_request(DATA_DIR, s["username"])
             self._exec(act); return
         if path == "/api/instances":
             self._exec(lambda: mgr.create_instance(self._read_json())); return

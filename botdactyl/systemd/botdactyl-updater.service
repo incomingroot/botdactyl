@@ -1,0 +1,10 @@
+[Unit]
+Description=BotDactyl Safe Privileged Updater
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 /usr/local/libexec/botdactyl-updater
+TimeoutStartSec=300
+PrivateTmp=true
