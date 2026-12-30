@@ -1871,6 +1871,9 @@ html { scroll-behavior: smooth; }
   white-space: pre-wrap;
   word-break: break-word;
 }
+.ide-shell.wrap .ide-active-line {
+  display: none;
+}
 #fm-editor.fullscreen {
   position: fixed;
   inset: 16px;

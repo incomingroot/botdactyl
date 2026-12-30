@@ -1073,7 +1073,11 @@ class Handler(BaseHTTPRequestHandler):
             target_br = str(inst.get("git_branch") or "main")
             if ref and ref != f"refs/heads/{target_br}":
                 self._json({"ok": True, "skipped": f"branch {ref}"}); return
-            self._exec(lambda: (panel_db.log_audit(None, "webhook", "git.webhook_deploy", iid, self._ip(), target_br), mgr.git_deploy(iid, target_br))[1]); return
+            def act():
+                res = mgr.git_deploy(iid, target_br)
+                panel_db.log_audit(None, "webhook", "git.webhook_deploy", iid, self._ip(), target_br)
+                return res
+            self._exec(act); return
         if path == "/api/auth/login":
             ip = self._ip()
             blocked, ra = login_limiter.is_blocked(ip)
@@ -1166,10 +1170,12 @@ class Handler(BaseHTTPRequestHandler):
                         prev = json.loads(prev_raw)
                     except json.JSONDecodeError:
                         prev = None
+                if prev and prev.get("repo") != repo:
+                    prev = None
+                    etag = ""
                 res = check_github_release(cur_ver, repo, cached_etag=etag, cached_payload=prev)
                 new_etag = str(res.pop("etag", "") or "")
-                if new_etag:
-                    panel_db.set_setting("update_etag", new_etag)
+                panel_db.set_setting("update_etag", new_etag)
                 panel_db.set_setting("update_cache_json", json.dumps(res, ensure_ascii=False))
                 if res.get("status") == "update_available":
                     notifier.notify(
@@ -1208,12 +1214,20 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/backups":
             if not self._require_admin(s):
                 return
-            self._exec(lambda: (panel_db.log_audit(s["user_id"], s["username"], "backup.created", "", self._ip()), create_backup(panel_db, DATA_DIR, kind="manual", upload_s3=True))[1]); return
+            def act():
+                rec = create_backup(panel_db, DATA_DIR, kind="manual", upload_s3=True)
+                panel_db.log_audit(s["user_id"], s["username"], "backup.created", rec.get("id", ""), self._ip())
+                return rec
+            self._exec(act); return
         m_br = re.fullmatch(r"/api/backups/([a-f0-9]{12})/restore", path)
         if m_br:
             if not self._require_admin(s):
                 return
-            self._exec(lambda: (panel_db.log_audit(s["user_id"], s["username"], "backup.restored", m_br.group(1), self._ip()), restore_backup(panel_db, DATA_DIR, m_br.group(1)))[1]); return
+            def act():
+                res = restore_backup(panel_db, DATA_DIR, m_br.group(1))
+                panel_db.log_audit(s["user_id"], s["username"], "backup.restored", m_br.group(1), self._ip())
+                return res
+            self._exec(act); return
         if path == "/api/users":
             if not self._require_admin(s):
                 return

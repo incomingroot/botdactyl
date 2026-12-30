@@ -1,6 +1,10 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
+  let themeAnimTimer = null;
+  let activeThemeVT = null;
+  const state = { csrf: "", tab: "servers", hist: [], dbHist: [], range: 120, dbRange: "", procSort: "cpu", procQuery: "", svcFilter: "all", portScope: "all", portQuery: "", paused: false, sse: null, latest: null, toastTimer: null, charts: {}, chartHover: {}, role: "admin", version: "", theme: "dark", bgMode: "normal", density: "comfortable", tz: "UTC" };
+
   function updateGenClock() {
     const node = $("gen-clock");
     if (!node) return;
@@ -11,9 +15,6 @@
     }
   }
   setInterval(updateGenClock, 1000);
-
-  let themeAnimTimer = null;
-  const state = { csrf: "", tab: "servers", hist: [], dbHist: [], range: 120, dbRange: "", procSort: "cpu", procQuery: "", svcFilter: "all", portScope: "all", portQuery: "", paused: false, sse: null, latest: null, toastTimer: null, charts: {}, chartHover: {}, role: "admin", version: "", theme: "dark", bgMode: "normal", density: "comfortable", tz: "UTC" };
 
   function syncThemeUI() {
     const isLight = state.theme === "light";
@@ -59,18 +60,26 @@
 
     if (typeof document.startViewTransition === "function") {
       try {
+        if (activeThemeVT && typeof activeThemeVT.skipTransition === "function") {
+          try { activeThemeVT.skipTransition(); } catch {}
+        }
         const vt = document.startViewTransition(doSwap);
+        activeThemeVT = vt;
         vt.ready.then(() => {
           document.documentElement.animate(
             { clipPath: [`circle(0px at ${ox}px ${oy}px)`, `circle(${endR}px at ${ox}px ${oy}px)`] },
             { duration: 680, easing: "cubic-bezier(0.16, 1, 0.3, 1)", pseudoElement: "::view-transition-new(root)" }
           );
         }).catch(() => {});
+        if (vt.finished && vt.finished.finally) {
+          vt.finished.finally(() => { if (activeThemeVT === vt) activeThemeVT = null; });
+        }
         return;
       } catch {}
     }
 
     // Smooth expanding circle fallback for browsers without View Transitions API
+    document.querySelectorAll(".theme-ripple").forEach((n) => n.remove());
     const rip = document.createElement("div");
     rip.className = "theme-ripple";
     rip.style.left = `${ox}px`;
@@ -292,6 +301,9 @@
       $("sys-domain").textContent = sys.domain || "—";
       renderUpdateState(sys.last_check || null);
       renderUpdateProgress(sys.update_status || null);
+      if (sys.update_status && sys.update_status.state === "running") {
+        startUpdatePolling();
+      }
     } catch {}
     render2faState();
     loadSecurityLists();
@@ -305,7 +317,11 @@
     if (!chip) return;
     const t0 = performance.now();
     try {
-      await fetch("/api/health", { cache: "no-store" });
+      const resp = await fetch("/api/health", { cache: "no-store" });
+      if (!resp.ok) {
+        chip.textContent = `Пинг: HTTP ${resp.status}`;
+        return;
+      }
       const ms = Math.max(1, Math.round(performance.now() - t0));
       chip.textContent = `Пинг: ${ms} мс`;
     } catch {
@@ -1084,7 +1100,18 @@
     }
   });
 
-  $("vps-pause").onclick = () => { state.paused = !state.paused; $("vps-pause").textContent = state.paused ? "Продолжить" : "Пауза"; };
+  $("vps-pause").onclick = () => {
+    state.paused = !state.paused;
+    $("vps-pause").textContent = state.paused ? "Продолжить" : "Пауза";
+    if (state.paused) {
+      $("conn-dot").className = "s-dot warn";
+      $("conn-text").textContent = "Пауза";
+    } else {
+      $("conn-dot").className = "s-dot ok";
+      $("conn-text").textContent = "Онлайн";
+      fetchVps();
+    }
+  };
   $("vps-refresh").onclick = async () => {
     if (state.dbRange) {
       try { const res = await api(`/api/vps/history?range=${encodeURIComponent(state.dbRange)}`); state.dbHist = res.points || []; } catch {}

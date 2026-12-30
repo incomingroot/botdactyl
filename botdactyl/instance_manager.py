@@ -1086,7 +1086,7 @@ class InstanceManager:
         if len(content.encode("utf-8")) > MAX_FILE_EDIT_BYTES:
             raise ValueError("Файл слишком большой (макс. 512 КБ)")
         try:
-            ast.parse(content, filename=clean_rel)
+            ast.parse(content.replace("\r\n", "\n"), filename=clean_rel)
             return {"ok": True, "path": clean_rel, "line": None, "col": None, "message": "Синтаксис Python корректен"}
         except SyntaxError as exc:
             return {
@@ -1114,7 +1114,11 @@ class InstanceManager:
                 stderr=subprocess.PIPE,
                 timeout=15,
                 check=False,
-                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONDONTWRITEBYTECODE": "1"},
+                env={
+                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    "HOME": str(self._inst_dir(inst_id)),
+                    "PYTHONDONTWRITEBYTECODE": "1",
+                },
             )
             if proc.returncode != 0:
                 return {"has_venv": has_venv, "python": py, "packages": [], "error": "pip недоступен в этом окружении"}

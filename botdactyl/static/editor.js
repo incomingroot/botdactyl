@@ -193,6 +193,41 @@
       this.updateCursor();
     }
 
+    replaceContent(content, startPos = null, endPos = null) {
+      const next = String(content ?? "");
+      replaceSelection(this.ta, next, 0, this.ta.value.length);
+      this.setDirty(this.ta.value !== this.savedText);
+      if (startPos !== null) {
+        const p = Math.max(0, Math.min(this.ta.value.length, startPos));
+        const q = endPos !== null ? Math.max(p, Math.min(this.ta.value.length, endPos)) : p;
+        this.ta.setSelectionRange(p, q);
+      }
+      this.updateCursor();
+    }
+
+    insertAtCursor(text) {
+      const s = this.ta.selectionStart || 0;
+      const en = this.ta.selectionEnd || 0;
+      replaceSelection(this.ta, String(text ?? ""), s, en);
+      this.setDirty(this.ta.value !== this.savedText);
+      this.updateCursor();
+    }
+
+    scrollToLine(lineNo, colNo = 1) {
+      const lines = this.ta.value.split("\n");
+      const idx = Math.max(0, Math.min(lines.length - 1, (lineNo || 1) - 1));
+      let pos = 0;
+      for (let i = 0; i < idx; i++) pos += lines[i].length + 1;
+      pos += Math.max(0, Math.min(lines[idx].length, (colNo || 1) - 1));
+      this.ta.focus();
+      this.ta.setSelectionRange(pos, pos);
+      const cs = getComputedStyle(this.ta);
+      const lh = parseFloat(cs.lineHeight) || 21;
+      const targetTop = Math.max(0, idx * lh - this.ta.clientHeight / 2 + lh);
+      this.ta.scrollTop = targetTop;
+      this.syncScroll();
+    }
+
     markSaved() {
       this.savedText = this.ta.value;
       this.setDirty(false);
@@ -297,7 +332,8 @@
           return;
         }
         const ls = val.lastIndexOf("\n", s - 1) + 1;
-        const leRaw = val.indexOf("\n", end);
+        const endAdj = end > s && val[end - 1] === "\n" ? end - 1 : end;
+        const leRaw = val.indexOf("\n", endAdj);
         const le = leRaw === -1 ? val.length : leRaw;
         const block = val.slice(ls, le).split("\n");
         let deltaStart = 0;
@@ -315,6 +351,7 @@
         }).join("\n");
         replaceSelection(ta, updated, ls, le);
         ta.setSelectionRange(Math.max(ls, s + deltaStart), Math.max(ls, end + deltaTotal));
+        this.updateCursor();
         return;
       }
 

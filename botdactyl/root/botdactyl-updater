@@ -147,15 +147,25 @@ def safe_extract_release(archive_path: Path, dest_dir: Path) -> Path:
             if m.name.startswith("/") or ".." in parts:
                 raise ValueError(f"Опасный путь в архиве: {m.name}")
         # Strip leading top-level directory if present, extract botdactyl/ + VERSION
+        # Prefer the innermost 'botdactyl' directory that contains server.py
+        bot_dir_prefix: tuple[str, ...] | None = None
         for m in members:
             if not m.isfile():
                 continue
-            parts = list(Path(m.name).parts)
-            # Accept either botdactyl/... or <wrapper>/botdactyl/...
+            parts = Path(m.name).parts
+            if parts and parts[-1] == "server.py" and len(parts) >= 2 and parts[-2] == "botdactyl":
+                bot_dir_prefix = parts[:-1]
+                break
+        for m in members:
+            if not m.isfile():
+                continue
+            parts = Path(m.name).parts
             rel_parts: list[str] | None = None
-            if "botdactyl" in parts:
+            if bot_dir_prefix and len(parts) > len(bot_dir_prefix) and parts[: len(bot_dir_prefix)] == bot_dir_prefix:
+                rel_parts = list(parts[len(bot_dir_prefix) :])
+            elif not bot_dir_prefix and "botdactyl" in parts:
                 idx = parts.index("botdactyl")
-                rel_parts = parts[idx + 1 :]
+                rel_parts = list(parts[idx + 1 :])
             elif parts[-1] == "VERSION" and len(parts) <= 2:
                 rel_parts = ["VERSION"]
             if not rel_parts:
@@ -164,6 +174,10 @@ def safe_extract_release(archive_path: Path, dest_dir: Path) -> Path:
             if dest_dir.resolve() not in target.parents:
                 raise ValueError(f"Выход за пределы каталога релиза: {m.name}")
             target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(str(target.parent), 0o755)
+            except OSError:
+                pass
             src = tf.extractfile(m)
             if src is None:
                 continue
@@ -360,7 +374,8 @@ def run_update(
 
             log.emit("running", f"Перезапускаю {SERVICE_NAME} и проверяю /api/health…", version=new_ver, step="restart")
             restart_fn()
-            if not healthcheck_fn():
+            hc_ok = healthcheck_fn(expected_version=new_ver) if healthcheck_fn is default_healthcheck else healthcheck_fn()
+            if not hc_ok:
                 raise RuntimeError("Проверка /api/health после обновления не пройдена")
 
             # Sync privileged helper when updated by the verified release (only in real root mode)

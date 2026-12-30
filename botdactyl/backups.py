@@ -177,8 +177,8 @@ def create_backup(db: Any, data_dir: Path, kind: str = "manual", upload_s3: bool
 
     with tempfile.TemporaryDirectory(dir=str(bdir)) as tmp:
         snap_db = Path(tmp) / "panel.db"
-        src_conn = sqlite3.connect(str(data_dir / "panel.db"))
-        dst_conn = sqlite3.connect(str(snap_db))
+        src_conn = sqlite3.connect(str(data_dir / "panel.db"), timeout=30.0)
+        dst_conn = sqlite3.connect(str(snap_db), timeout=30.0)
         try:
             with dst_conn:
                 src_conn.backup(dst_conn)
@@ -285,8 +285,8 @@ def restore_backup(db: Any, data_dir: Path, backup_id: str) -> dict[str, Any]:
         if not staged_db.is_file():
             raise ValueError("Архив не содержит panel.db")
         # Restore SQLite using backup API safely
-        src_conn = sqlite3.connect(str(staged_db))
-        dst_conn = sqlite3.connect(str(data_dir / "panel.db"))
+        src_conn = sqlite3.connect(str(staged_db), timeout=30.0)
+        dst_conn = sqlite3.connect(str(data_dir / "panel.db"), timeout=30.0)
         try:
             with dst_conn:
                 src_conn.backup(dst_conn)
@@ -295,10 +295,19 @@ def restore_backup(db: Any, data_dir: Path, backup_id: str) -> dict[str, Any]:
             src_conn.close()
         staged_srv = stage / "servers"
         if staged_srv.is_dir():
-            srv_dst = data_dir / "servers"
-            if srv_dst.exists():
-                shutil.rmtree(srv_dst, ignore_errors=True)
-            shutil.copytree(str(staged_srv), str(srv_dst))
+            srv_dst = (data_dir / "servers").resolve()
+            srv_dst.mkdir(parents=True, exist_ok=True)
+            # Overlay files cleanly without wiping existing bot venv/ directories or Linux ownership
+            for root, dirs, files in os.walk(staged_srv):
+                rel_root = Path(root).relative_to(staged_srv)
+                dst_root = (srv_dst / rel_root).resolve()
+                if dst_root != srv_dst and srv_dst not in dst_root.parents:
+                    raise ValueError("Обнаружен выход за пределы каталога servers")
+                dst_root.mkdir(parents=True, exist_ok=True)
+                for fname in files:
+                    src_f = Path(root) / fname
+                    dst_f = dst_root / fname
+                    shutil.copy2(str(src_f), str(dst_f))
             try:
                 os.chmod(str(srv_dst), 0o711)
             except OSError:

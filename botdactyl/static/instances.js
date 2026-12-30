@@ -23,6 +23,10 @@
     : {
         dirty: false,
         setDocument(_p, c) { $("ed-area").value = c || ""; $("ed-area").style.color = getComputedStyle(document.documentElement).getPropertyValue("--console-text").trim(); },
+        replaceContent(c) { $("ed-area").value = c || ""; this.dirty = true; },
+        insertAtCursor(t) { const ta = $("ed-area"); const s = ta.selectionStart || 0, en = ta.selectionEnd || 0; ta.value = ta.value.slice(0, s) + t + ta.value.slice(en); this.dirty = true; },
+        scrollToLine(lineNo, colNo = 1) { const ta = $("ed-area"); const ls = ta.value.split("\n"); let p = 0; for (let i = 0; i < Math.min(ls.length, (lineNo || 1) - 1); i++) p += ls[i].length + 1; ta.focus(); ta.setSelectionRange(p + Math.max(0, (colNo || 1) - 1), p + Math.max(0, (colNo || 1) - 1)); },
+        updateCursor() {},
         markSaved() { this.dirty = false; },
         setDirty(f) { this.dirty = Boolean(f); },
         getValue() { return $("ed-area").value; },
@@ -320,11 +324,25 @@
     }
   }
 
+  function exitEditorFullscreen() {
+    const card = $("fm-editor");
+    if (card) card.classList.remove("fullscreen");
+    if ($("ed-fullscreen")) {
+      $("ed-fullscreen").textContent = "⛶";
+      $("ed-fullscreen").title = "Развернуть редактор";
+    }
+  }
+
   async function openInstance(id, targetSub = "console") {
     if (!confirmDiscardEditor()) return;
+    exitEditorFullscreen();
     const seq = ++S.reqSeq;
     stopLog();
     S.id = id; S.cwd = ""; S.editPath = null; editor.setDirty(false);
+    // Clear previous container state immediately so stale logs/chart/packages never flash
+    S.lines = []; S.instPts = []; S.pkgs = []; S.instHover = null;
+    if ($("console-out")) $("console-out").textContent = "";
+    if ($("ed-check-msg")) { $("ed-check-msg").classList.add("hidden"); $("ed-check-msg").textContent = ""; }
     try {
       const inst = await B.api(`/api/instances/${id}`);
       if (seq !== S.reqSeq || S.id !== id) return;
@@ -373,6 +391,7 @@
 
   function closeInstance() {
     if (!confirmDiscardEditor()) return;
+    exitEditorFullscreen();
     S.reqSeq++;
     stopLog(); S.id = null; S.cur = null; S.editPath = null; editor.setDirty(false);
     $("srv-detail-view").classList.add("hidden");
@@ -420,7 +439,7 @@
 
   function switchSub(sub) {
     if (S.sub === "files" && sub !== "files" && !confirmDiscardEditor()) return;
-    if (S.sub === "files" && sub !== "files") { S.editPath = null; editor.setDirty(false); }
+    if (S.sub === "files" && sub !== "files") { exitEditorFullscreen(); S.editPath = null; editor.setDirty(false); }
     S.sub = sub;
     $("sd-subhead").textContent = ({ console: "console", files: "files", startup: "startup", env: "env", settings: "settings" })[sub] || sub;
     for (const b of $("srv-subnav").querySelectorAll(".it-btn")) b.classList.toggle("active", b.dataset.sub === sub);
@@ -814,7 +833,14 @@
     for (const x of $("inst-range").querySelectorAll("button")) x.classList.toggle("active", x === b);
     loadInstHistory();
   };
-  $("log-clear").onclick = async () => { if (!S.id) return; await B.api(`/api/instances/${S.id}/logs/clear`, { method: "POST", json: {} }); S.lines = []; renderConsole(); };
+  $("log-clear").onclick = async () => {
+    if (!S.id) return;
+    try {
+      await B.api(`/api/instances/${S.id}/logs/clear`, { method: "POST", json: {} });
+      S.lines = [];
+      renderConsole();
+    } catch (e) { B.toast(e.message, true); }
+  };
 
   $("fm-search").oninput = (e) => { S.fileQuery = e.target.value; renderFilesTable(); };
   $("fm-refresh").onclick = () => { loadDir(S.cwd); B.toast("Файлы обновлены"); };
@@ -861,6 +887,7 @@
   };
   $("ed-back").onclick = () => {
     if (!confirmDiscardEditor()) return;
+    exitEditorFullscreen();
     S.editPath = null; editor.setDirty(false);
     $("fm-editor").classList.add("hidden"); $("fm-browser").classList.remove("hidden"); loadDir(S.cwd);
   };
@@ -876,14 +903,8 @@
       } else {
         msg.className = "alert alert-err";
         msg.textContent = r.line ? `✗ Строка ${r.line}, кол. ${r.col || 1}: ${r.error}` : `✗ ${r.error}`;
-        if (r.line) {
-          const lines = editor.getValue().split("\n");
-          let pos = 0;
-          for (let i = 0; i < Math.min(lines.length, r.line - 1); i++) pos += lines[i].length + 1;
-          pos += Math.max(0, (r.col || 1) - 1);
-          const ta = $("ed-area");
-          ta.focus();
-          ta.setSelectionRange(pos, pos);
+        if (r.line && typeof editor.scrollToLine === "function") {
+          editor.scrollToLine(r.line, r.col || 1);
         }
       }
       msg.classList.remove("hidden");
@@ -906,21 +927,14 @@
     const key = e.target.value; e.target.value = "";
     const code = PY_SNIPPETS[key];
     if (!code) return;
-    const ta = $("ed-area");
-    const s = ta.selectionStart || 0, en = ta.selectionEnd || 0;
-    const next = ta.value.slice(0, s) + code + ta.value.slice(en);
-    editor.setDocument(S.editPath || "bot.py", next);
-    editor.setDirty(true);
-    ta.focus();
-    ta.setSelectionRange(s + code.length, s + code.length);
+    if (typeof editor.insertAtCursor === "function") editor.insertAtCursor(code);
     B.toast(`Сниппет вставлен: ${key}`);
   };
   if ($("ed-fmt-json")) $("ed-fmt-json").onclick = () => {
     const msg = $("ed-check-msg");
     try {
       const pretty = JSON.stringify(JSON.parse(editor.getValue()), null, 2) + "\n";
-      editor.setDocument(S.editPath || "config.json", pretty);
-      editor.setDirty(true);
+      if (typeof editor.replaceContent === "function") editor.replaceContent(pretty, 0, 0);
       msg.className = "alert alert-ok"; msg.textContent = "✓ JSON отформатирован"; msg.classList.remove("hidden");
     } catch (err) {
       msg.className = "alert alert-err"; msg.textContent = `✗ Ошибка JSON: ${err.message}`; msg.classList.remove("hidden");

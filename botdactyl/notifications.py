@@ -39,7 +39,19 @@ def send_telegram(bot_token: str, chat_id: str, text: str, timeout: int = 10) ->
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return 200 <= resp.status < 300, f"HTTP {resp.status}"
     except urllib.error.HTTPError as err:
-        return False, f"Telegram HTTP {err.code}"
+        detail = ""
+        try:
+            raw = err.read(300).decode("utf-8", errors="replace").strip()
+            if raw:
+                try:
+                    parsed = json.loads(raw)
+                    desc = str(parsed.get("description") or "").strip()
+                    detail = f" ({(desc or raw)[:140]})"
+                except ValueError:
+                    detail = f" ({raw[:120]})"
+        except Exception:
+            pass
+        return False, f"Telegram HTTP {err.code}{detail}"
     except Exception as err:
         return False, f"Telegram error: {err}"
 
@@ -152,7 +164,7 @@ class NotificationManager:
         cfg = self.get_config(masked=False)
         tg_on = bool(ov["tg_enabled"]) if "tg_enabled" in ov else cfg["tg_enabled"]
         tg_tok = str(ov.get("tg_bot_token") or "").strip() or cfg["tg_bot_token"]
-        tg_cid = str(ov.get("tg_chat_id") or "").strip() or cfg["tg_chat_id"]
+        tg_cid = str(ov["tg_chat_id"]).strip() if "tg_chat_id" in ov else cfg["tg_chat_id"]
         dc_on = bool(ov["discord_enabled"]) if "discord_enabled" in ov else cfg["discord_enabled"]
         dc_wh = str(ov.get("discord_webhook") or "").strip() or cfg["discord_webhook"]
         results: dict[str, dict[str, Any]] = {}
