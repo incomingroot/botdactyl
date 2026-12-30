@@ -415,6 +415,7 @@ class InstanceManager:
                         elif act_state == "failed":
                             prev_st = rt.status
                             rt.status = "crashed"
+                            rt.started_at = None
                             rt.systemd_pid = 0
                             rt.cpu_percent = 0.0
                             rt.mem_bytes = 0
@@ -428,6 +429,7 @@ class InstanceManager:
                                     pass
                         else:
                             rt.status = "offline"
+                            rt.started_at = None
                             rt.systemd_pid = 0
                             rt.cpu_percent = 0.0
                             rt.mem_bytes = 0
@@ -599,14 +601,14 @@ class InstanceManager:
         app_dir = self._app_dir(inst_id)
         app_dir.mkdir(parents=True, exist_ok=True)
         try:
-            os.chmod(str(idir), 0o700)
+            os.chmod(str(idir), 0o770 if helper_available() else 0o700)
         except OSError:
             pass
 
         ep = self._env_path(inst_id)
         ep.write_text("", encoding="utf-8")
         try:
-            os.chmod(str(ep), 0o600)
+            os.chmod(str(ep), 0o660 if helper_available() else 0o600)
         except OSError:
             pass
 
@@ -703,7 +705,7 @@ class InstanceManager:
         dst_app = self._app_dir(new_id)
         dst_app.mkdir(parents=True, exist_ok=True)
         try:
-            os.chmod(str(dst_dir), 0o700)
+            os.chmod(str(dst_dir), 0o770 if helper_available() else 0o700)
         except OSError:
             pass
         src_app = self._app_dir(inst_id)
@@ -725,7 +727,7 @@ class InstanceManager:
         else:
             dst_env.write_text("", encoding="utf-8")
         try:
-            os.chmod(str(dst_env), 0o600)
+            os.chmod(str(dst_env), 0o660 if helper_available() else 0o600)
         except OSError:
             pass
         inst = self.db.create_instance({
@@ -787,6 +789,7 @@ class InstanceManager:
             raise ValueError(f"Превышен лимит диска контейнера ({disk_lim_mb} МБ)")
 
         # Ensure safe ownership/isolation via root helper when available
+        rt.last_error = ""
         if helper_available():
             try:
                 helper_call("provision_bot", {
@@ -1005,6 +1008,7 @@ class InstanceManager:
         target = self._resolve_path(inst_id, rel_path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(raw)
+        self._get_rt(inst_id).disk_updated_at = 0.0
         return {"path": rel_path.replace("\\", "/").strip("/"), "size": len(raw)}
 
     def mkdir(self, inst_id: str, rel_path: str) -> dict[str, Any]:
@@ -1012,6 +1016,7 @@ class InstanceManager:
             raise KeyError("Контейнер не найден")
         target = self._resolve_path(inst_id, rel_path)
         target.mkdir(parents=True, exist_ok=True)
+        self._get_rt(inst_id).disk_updated_at = 0.0
         return {"path": rel_path.replace("\\", "/").strip("/")}
 
     def rename_entry(self, inst_id: str, old_rel: str, new_rel: str) -> dict[str, Any]:
@@ -1025,6 +1030,7 @@ class InstanceManager:
             raise ValueError("Объект с таким именем уже существует")
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(src), str(dst))
+        self._get_rt(inst_id).disk_updated_at = 0.0
         return {"path": new_rel.replace("\\", "/").strip("/")}
 
     def delete_entry(self, inst_id: str, rel_path: str) -> None:
@@ -1037,6 +1043,7 @@ class InstanceManager:
             shutil.rmtree(target)
         else:
             target.unlink()
+        self._get_rt(inst_id).disk_updated_at = 0.0
 
     def upload_raw_file(self, inst_id: str, rel_path: str, raw: bytes) -> dict[str, Any]:
         if not self.db.get_instance(inst_id):
@@ -1046,6 +1053,7 @@ class InstanceManager:
         target = self._resolve_path(inst_id, rel_path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(raw)
+        self._get_rt(inst_id).disk_updated_at = 0.0
         self._sys_log(inst_id, f"Загружен файл: {rel_path} ({len(raw)} байт)")
         return {"path": rel_path.replace("\\", "/").strip("/"), "size": len(raw)}
 
@@ -1087,6 +1095,7 @@ class InstanceManager:
                 with zf.open(info, "r") as src, open(target, "wb") as dst:
                     shutil.copyfileobj(src, dst)
                 count += 1
+        self._get_rt(inst_id).disk_updated_at = 0.0
         self._sys_log(inst_id, f"Распакован ZIP: {count} файлов.")
         return {"extracted": count}
 
@@ -1098,11 +1107,18 @@ class InstanceManager:
         app_root = self._app_dir(inst_id).resolve()
         with tempfile.TemporaryDirectory(dir=str(self._inst_dir(inst_id))) as tmp:
             clone_dir = Path(tmp) / "repo"
+            env_git = {"PATH": "/usr/local/bin:/usr/bin:/bin", "GIT_TERMINAL_PROMPT": "0", "HOME": str(self._inst_dir(inst_id))}
             res = subprocess.run(
                 ["git", "-c", "protocol.file.allow=never", "clone", "--depth", "1", "--branch", br, "--", git_url.strip(), str(clone_dir)],
-                env={"PATH": "/usr/local/bin:/usr/bin:/bin", "GIT_TERMINAL_PROMPT": "0", "HOME": str(self._inst_dir(inst_id))},
+                env=env_git,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60,
             )
+            if res.returncode != 0 and br == "main" and "not found in upstream" in (res.stdout or "").lower():
+                res = subprocess.run(
+                    ["git", "-c", "protocol.file.allow=never", "clone", "--depth", "1", "--", git_url.strip(), str(clone_dir)],
+                    env=env_git,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60,
+                )
             if res.returncode != 0:
                 raise ValueError(f"Ошибка git clone: {res.stdout[-300:]}")
             rev = subprocess.run(

@@ -361,6 +361,24 @@ def run_update(
             if not healthcheck_fn():
                 raise RuntimeError("Проверка /api/health после обновления не пройдена")
 
+            # Sync privileged helper when updated by the verified release (only in real root mode)
+            if chown_fn is not None and os.geteuid() == 0:
+                libexec = Path("/usr/local/libexec")
+                for tool in ("botdactyl-helper", "botdactyl-updater"):
+                    src_t = new_release_dir / "root" / tool
+                    dst_t = libexec / tool
+                    if src_t.is_file() and libexec.is_dir():
+                        tmp_t = dst_t.with_suffix(".new")
+                        shutil.copy2(str(src_t), str(tmp_t))
+                        os.chmod(str(tmp_t), 0o755)
+                        os.chown(str(tmp_t), 0, 0)
+                        os.replace(str(tmp_t), str(dst_t))
+                        if tool == "botdactyl-helper":
+                            subprocess.run(["systemctl", "restart", "botdactyl-helper.service"], check=False, timeout=20)
+                for parent in (data_dir, data_dir / "servers"):
+                    if parent.is_dir():
+                        os.chmod(str(parent), 0o711)
+
             log.emit("succeeded", f"Обновление до v{new_ver} успешно завершено!", version=new_ver, step="done")
             return {"state": "succeeded", "version": new_ver, "prev_target": str(prev_target)}
         except Exception as err:

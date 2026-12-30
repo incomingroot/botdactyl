@@ -273,13 +273,31 @@
                 <div class="box-title-row">
                   <button type="button" class="outline-btn sm" id="ed-back">← Файлы</button>
                   <strong class="mono" id="ed-path">—</strong>
+                  <span class="ide-dirty hidden" id="ed-dirty">• Не сохранено</span>
                 </div>
-                <div class="inline-actions">
-                  <span class="sub-note">Ctrl+S</span>
+                <div class="inline-actions wrap">
+                  <span class="sub-note">Ctrl+S · Ctrl+/</span>
                   <button type="button" class="outline-btn accent sm" id="ed-save">Сохранить</button>
                 </div>
               </div>
-              <textarea id="ed-area" class="code-area mono" spellcheck="false"></textarea>
+              <div class="ide-shell">
+                <div class="ide-gutter" id="ed-gutter" aria-hidden="true"><div>1</div></div>
+                <div class="ide-stage">
+                  <div class="ide-active-line" id="ed-active-line" aria-hidden="true"></div>
+                  <pre class="ide-highlight" id="ed-highlight" aria-hidden="true"></pre>
+                  <textarea id="ed-area" class="ide-input" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+                </div>
+              </div>
+              <div class="ide-statusbar mono">
+                <div class="ide-status-group">
+                  <span id="ed-lang">Text</span>
+                  <span id="ed-size">0 стр.</span>
+                </div>
+                <div class="ide-status-group">
+                  <span id="ed-cursor">Ln 1, Col 1</span>
+                  <span>UTF-8</span>
+                </div>
+              </div>
             </div>
           </section>
 
@@ -840,6 +858,7 @@
 
   <div id="toast" class="toast hidden"></div>
   <script src="/app.js"></script>
+  <script src="/editor.js"></script>
   <script src="/instances.js"></script>
 </body>
 </html>

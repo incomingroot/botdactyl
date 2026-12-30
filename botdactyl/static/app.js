@@ -68,7 +68,7 @@
     let started = false;
 
     const interactSel = "a, button, label, select, summary, .srv-row, .nav-item, .pill-cta, .outline-btn, .pwr-btn";
-    const textSel = "input[type=text], input[type=password], input[type=url], input[type=search], textarea";
+    const textSel = "input[type=text], input[type=password], input[type=url], input[type=search], input[type=number], input[type=email], textarea, [contenteditable=true]";
 
     window.addEventListener("mousemove", (e) => {
       tx = e.clientX; ty = e.clientY;
@@ -499,7 +499,7 @@
     $("sp-os").textContent = d.host.os;
     $("sp-kern").textContent = d.host.kernel;
     $("sp-cpu").textContent = `${d.host.cpu_model} (${d.host.cpu_cores} vCPU)`;
-    $("sp-virt").textContent = `${d.host.virtualization.toUpperCase()} · ${d.host.cpu_cache}`;
+    $("sp-virt").textContent = `${String(d.host.virtualization || "unknown").toUpperCase()} · ${d.host.cpu_cache || "—"}`;
     $("sp-procs").textContent = `${d.processes.counts.total} (${d.processes.counts.running} акт.)`;
     $("sp-time").textContent = new Date(d.timestamp * 1000).toISOString().replace("T", " ").slice(0, 19);
 
@@ -571,6 +571,22 @@
         pts.forEach((p, i) => i === 0 ? ctx.moveTo(xAt(i), yAt(p[s.k] || 0)) : ctx.lineTo(xAt(i), yAt(p[s.k] || 0)));
         ctx.stroke();
       }
+      // Subtle X-axis timestamps (first / mid / last)
+      ctx.font = "10.5px " + (css("--font-mono") || "ui-monospace, monospace");
+      ctx.fillStyle = css("--text-3");
+      ctx.textBaseline = "top";
+      const fmtX = (ts) => {
+        const dt = new Date(ts * 1000);
+        if (state.dbRange === "7d") return dt.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" }) + " " + dt.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+        return dt.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+      };
+      const idxs = pts.length >= 3 ? [0, Math.floor((pts.length - 1) / 2), pts.length - 1] : [0, pts.length - 1];
+      idxs.forEach((idx, pos) => {
+        const p = pts[idx];
+        if (!p || !p.ts) return;
+        ctx.textAlign = pos === 0 ? "left" : (pos === idxs.length - 1 ? "right" : "center");
+        ctx.fillText(fmtX(p.ts), xAt(idx), pT + ph + 5);
+      });
     }
   }
 
@@ -647,7 +663,13 @@
   });
 
   $("vps-pause").onclick = () => { state.paused = !state.paused; $("vps-pause").textContent = state.paused ? "Продолжить" : "Пауза"; };
-  $("vps-refresh").onclick = () => { fetchVps(); toast("Метрики обновлены"); };
+  $("vps-refresh").onclick = async () => {
+    if (state.dbRange) {
+      try { const res = await api(`/api/vps/history?range=${encodeURIComponent(state.dbRange)}`); state.dbHist = res.points || []; } catch {}
+    }
+    await fetchVps();
+    toast("Метрики обновлены");
+  };
   $("vps-range").onclick = async (e) => {
     const b = e.target.closest("button"); if (!b) return;
     for (const x of $("vps-range").querySelectorAll("button")) x.classList.toggle("active", x === b);

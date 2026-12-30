@@ -128,6 +128,7 @@ def check_github_release(
             refreshed = dict(cached_payload)
             refreshed["checked_at"] = now
             refreshed["cached"] = True
+            refreshed["etag"] = (err.headers.get("ETag") if err.headers else None) or cached_etag
             # Re-evaluate against current_version in case panel was upgraded
             latest = refreshed.get("latest_version", "")
             if latest:

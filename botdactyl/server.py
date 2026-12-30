@@ -67,8 +67,13 @@ STATIC_FILES: dict[str, tuple[str, str]] = {
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/editor.js": ("editor.js", "application/javascript; charset=utf-8"),
     "/instances.js": ("instances.js", "application/javascript; charset=utf-8"),
     "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+    "/fonts/botdactyl-sans-cyr.woff2": ("fonts/botdactyl-sans-cyr.woff2", "font/woff2"),
+    "/fonts/botdactyl-sans-lat.woff2": ("fonts/botdactyl-sans-lat.woff2", "font/woff2"),
+    "/fonts/botdactyl-mono-cyr.woff2": ("fonts/botdactyl-mono-cyr.woff2", "font/woff2"),
+    "/fonts/botdactyl-mono-lat.woff2": ("fonts/botdactyl-mono-lat.woff2", "font/woff2"),
 }
 
 SERVICE_ALLOWLIST: list[tuple[str, str]] = [
@@ -561,7 +566,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Connection", "close")
         if filename:
-            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            safe_name = re.sub(r'["\r\n\\]+', "_", filename)
+            self.send_header("Content-Disposition", f'attachment; filename="{safe_name}"')
         self.end_headers()
         if not head:
             self.wfile.write(data)
@@ -725,7 +731,8 @@ class Handler(BaseHTTPRequestHandler):
             fn, ct = STATIC_FILES[path]
             fp = (STATIC_DIR / fn).resolve()
             if fp.is_file() and STATIC_DIR.resolve() in fp.parents:
-                self._bytes(fp.read_bytes(), ct, cache="no-cache" if fn == "index.html" else "public, max-age=300", head=True)
+                cache_hdr = "no-cache" if fn == "index.html" else ("public, max-age=604800, immutable" if fn.endswith(".woff2") else "public, max-age=300")
+                self._bytes(fp.read_bytes(), ct, cache=cache_hdr, head=True)
             else:
                 self._json({"error": "not found"}, HTTPStatus.NOT_FOUND, head=True)
         else:
@@ -744,7 +751,8 @@ class Handler(BaseHTTPRequestHandler):
             fn, ct = STATIC_FILES[path]
             fp = (STATIC_DIR / fn).resolve()
             if fp.is_file() and STATIC_DIR.resolve() in fp.parents:
-                self._bytes(fp.read_bytes(), ct, cache="no-cache" if fn == "index.html" else "public, max-age=300")
+                cache_hdr = "no-cache" if fn == "index.html" else ("public, max-age=604800, immutable" if fn.endswith(".woff2") else "public, max-age=300")
+                self._bytes(fp.read_bytes(), ct, cache=cache_hdr)
             else:
                 self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
             return

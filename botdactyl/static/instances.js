@@ -4,15 +4,34 @@
   const $ = B.$;
   const el = B.el;
 
-  const S = { list: [], id: null, cur: null, sub: "console", poll: null, logSSE: null, lines: [], filter: "", level: "ALL", cwd: "", editPath: null, env: [], pythons: ["/usr/bin/python3"], templates: [], instRange: "24h" };
+  const S = { list: [], id: null, cur: null, sub: "console", poll: null, logSSE: null, lines: [], filter: "", level: "ALL", cwd: "", editPath: null, env: [], pythons: ["/usr/bin/python3"], templates: [], instRange: "24h", reqSeq: 0 };
+
+  const editor = new window.BDCodeEditor({
+    textarea: $("ed-area"),
+    highlight: $("ed-highlight"),
+    gutter: $("ed-gutter"),
+    activeLine: $("ed-active-line"),
+    langBadge: $("ed-lang"),
+    cursorInfo: $("ed-cursor"),
+    sizeInfo: $("ed-size"),
+    dirtyDot: $("ed-dirty"),
+    onSave: () => saveFile(),
+  });
+
+  function confirmDiscardEditor() {
+    if (!S.editPath || !editor.dirty) return true;
+    return confirm("Есть несохранённые изменения в файле. Покинуть редактор?");
+  }
 
   async function loadInstHistory() {
-    if (!S.id) return;
+    const reqId = S.id;
+    if (!reqId) return;
     const c = $("ch-inst");
     if (!c || !c.parentElement) return;
     let pts = [];
     try {
-      const r = await B.api(`/api/instances/${S.id}/history?range=${encodeURIComponent(S.instRange)}`);
+      const r = await B.api(`/api/instances/${reqId}/history?range=${encodeURIComponent(S.instRange)}`);
+      if (S.id !== reqId) return;
       pts = r.points || [];
     } catch { return; }
     const w = c.parentElement.clientWidth, h = c.parentElement.clientHeight;
@@ -20,24 +39,54 @@
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
     const ctx = c.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
-    const pL = 54, pR = 12, pT = 10, pB = 18, pw = w - pL - pR, ph = h - pT - pB;
+    const cs = getComputedStyle(document.documentElement);
+    const monoFont = cs.getPropertyValue("--font-mono").trim() || "ui-monospace, monospace";
+    const text3 = cs.getPropertyValue("--text-3").trim();
+    const pL = 56, pR = 56, pT = 12, pB = 22, pw = w - pL - pR, ph = h - pT - pB;
     let maxCpu = 100;
-    for (const p of pts) maxCpu = Math.max(maxCpu, p.cpu || 0);
-    ctx.font = "11px ui-monospace, monospace"; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    let maxMem = 64 * 1024 * 1024;
+    for (const p of pts) {
+      maxCpu = Math.max(maxCpu, p.cpu || 0);
+      maxMem = Math.max(maxMem, (p.mem_bytes || 0) * 1.2);
+    }
+    ctx.font = `10.5px ${monoFont}`; ctx.textBaseline = "middle";
     for (let i = 0; i <= 2; i++) {
       const y = pT + ph * (1 - i / 2);
       ctx.strokeStyle = "rgba(255,255,255,0.065)";
       ctx.beginPath(); ctx.moveTo(pL, y); ctx.lineTo(pL + pw, y); ctx.stroke();
-      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--text-3").trim();
+      ctx.fillStyle = text3;
+      ctx.textAlign = "right";
       ctx.fillText(`${Math.round(maxCpu * (i / 2))}%`, pL - 6, y);
+      ctx.textAlign = "left";
+      ctx.fillText(B.fmtBytes(maxMem * (i / 2), 0), pL + pw + 6, y);
     }
-    if (!pts.length) return;
-    const colA = getComputedStyle(document.documentElement).getPropertyValue("--chart-a").trim();
+    if (!pts.length) {
+      ctx.fillStyle = text3;
+      ctx.textAlign = "center";
+      ctx.fillText("История появится через 1 минуту работы панели", pL + pw / 2, pT + ph / 2);
+      return;
+    }
     const xAt = (i) => pts.length === 1 ? pL + pw : pL + (i / (pts.length - 1)) * pw;
-    const yAt = (v) => pT + ph * (1 - Math.max(0, Math.min(maxCpu, v)) / maxCpu);
-    ctx.beginPath(); ctx.strokeStyle = colA; ctx.lineWidth = 1.8;
-    pts.forEach((p, i) => i === 0 ? ctx.moveTo(xAt(i), yAt(p.cpu || 0)) : ctx.lineTo(xAt(i), yAt(p.cpu || 0)));
-    ctx.stroke();
+    const drawSeries = (vals, maxV, colVar) => {
+      const col = cs.getPropertyValue(colVar).trim();
+      const yAt = (v) => pT + ph * (1 - Math.max(0, Math.min(maxV, v)) / maxV);
+      ctx.beginPath(); ctx.strokeStyle = col; ctx.lineWidth = 1.8; ctx.lineJoin = "round";
+      vals.forEach((v, i) => i === 0 ? ctx.moveTo(xAt(i), yAt(v)) : ctx.lineTo(xAt(i), yAt(v)));
+      ctx.stroke();
+    };
+    drawSeries(pts.map((p) => p.cpu || 0), maxCpu, "--chart-a");
+    drawSeries(pts.map((p) => p.mem_bytes || 0), maxMem, "--chart-b");
+    ctx.fillStyle = text3; ctx.textBaseline = "top";
+    const fmtX = (ts) => {
+      const dt = new Date(ts * 1000);
+      if (S.instRange === "7d") return dt.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" }) + " " + dt.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+      return dt.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+    };
+    const idxs = pts.length >= 2 ? [0, pts.length - 1] : [0];
+    idxs.forEach((idx, pos) => {
+      ctx.textAlign = pos === 0 ? "left" : "right";
+      ctx.fillText(fmtX(pts[idx].ts), xAt(idx), pT + ph + 5);
+    });
   }
 
   const LEVEL_RX = {
@@ -139,10 +188,13 @@
   }
 
   async function openInstance(id) {
+    if (!confirmDiscardEditor()) return;
+    const seq = ++S.reqSeq;
     stopLog();
-    S.id = id; S.cwd = ""; S.editPath = null;
+    S.id = id; S.cwd = ""; S.editPath = null; editor.setDirty(false);
     try {
       const inst = await B.api(`/api/instances/${id}`);
+      if (seq !== S.reqSeq || S.id !== id) return;
       S.cur = inst;
       $("srv-list-view").classList.add("hidden");
       $("srv-detail-view").classList.remove("hidden");
@@ -152,6 +204,7 @@
       renderHeader(inst);
       updateLiveStats(inst);
       await loadMetaOptions();
+      if (seq !== S.reqSeq || S.id !== id) return;
       $("su-cmd").value = inst.startup_cmd;
       $("su-python").value = inst.python_bin || S.pythons[0] || "/usr/bin/python3";
       $("su-cpu").value = inst.cpu_quota_pct || 50;
@@ -172,7 +225,9 @@
   }
 
   function closeInstance() {
-    stopLog(); S.id = null; S.cur = null;
+    if (!confirmDiscardEditor()) return;
+    S.reqSeq++;
+    stopLog(); S.id = null; S.cur = null; S.editPath = null; editor.setDirty(false);
     $("srv-detail-view").classList.add("hidden");
     $("srv-list-view").classList.remove("hidden");
     $("nav-inst-section").classList.add("hidden");
@@ -206,14 +261,18 @@
   }
 
   async function power(act) {
-    if (!S.id) return;
+    const reqId = S.id;
+    if (!reqId) return;
     try {
-      const r = await B.api(`/api/instances/${S.id}/${act}`, { method: "POST", json: {} });
+      const r = await B.api(`/api/instances/${reqId}/${act}`, { method: "POST", json: {} });
+      if (S.id !== reqId) return;
       S.cur = r; renderHeader(r); updateLiveStats(r); refresh();
     } catch (e) { B.toast(e.message, true); }
   }
 
   function switchSub(sub) {
+    if (S.sub === "files" && sub !== "files" && !confirmDiscardEditor()) return;
+    if (S.sub === "files" && sub !== "files") { S.editPath = null; editor.setDirty(false); }
     S.sub = sub;
     $("sd-subhead").textContent = ({ console: "console", files: "files", startup: "startup", env: "env", settings: "settings" })[sub] || sub;
     for (const b of $("srv-subnav").querySelectorAll(".it-btn")) b.classList.toggle("active", b.dataset.sub === sub);
@@ -226,13 +285,28 @@
     else if (sub === "env") loadEnv();
   }
 
-  // Console SSE
+  // Console SSE with safe DOM level highlighting
   function renderConsole() {
     const pre = $("console-out");
     const q = S.filter.trim().toLowerCase();
     const rx = LEVEL_RX[S.level] || null;
     const out = S.lines.filter((l) => (!rx || rx.test(l)) && (!q || l.toLowerCase().includes(q)));
-    pre.textContent = out.length ? out.join("\n") : "Консоль пуста. Нажми Start для запуска контейнера.";
+    pre.textContent = "";
+    if (!out.length) {
+      pre.textContent = "Консоль пуста. Нажми Start для запуска контейнера.";
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const line of out) {
+      let cls = "log-line";
+      if (line.startsWith("[BotDactyl ")) cls += " log-sys";
+      else if (LEVEL_RX.ERROR.test(line)) cls += " log-err";
+      else if (LEVEL_RX.WARN.test(line)) cls += " log-warn";
+      else if (LEVEL_RX.INFO.test(line)) cls += " log-info";
+      else if (LEVEL_RX.DEBUG.test(line)) cls += " log-debug";
+      frag.appendChild(el("span", cls, line));
+    }
+    pre.appendChild(frag);
     if ($("log-auto").checked) pre.scrollTop = pre.scrollHeight;
   }
   function stopLog() { if (S.logSSE) { S.logSSE.close(); S.logSSE = null; } }
@@ -301,14 +375,17 @@
     try {
       const r = await B.api(`/api/instances/${S.id}/file?path=${encodeURIComponent(rel)}`);
       S.editPath = r.path;
-      $("ed-path").textContent = r.path; $("ed-area").value = r.content;
+      $("ed-path").textContent = r.path;
       $("fm-browser").classList.add("hidden"); $("fm-editor").classList.remove("hidden");
+      editor.setDocument(r.path, r.content || "");
+      $("ed-area").focus();
     } catch (e) { B.toast(e.message, true); }
   }
   async function saveFile() {
     if (!S.id || !S.editPath) return;
     try {
-      await B.api(`/api/instances/${S.id}/file`, { method: "PUT", json: { path: S.editPath, content: $("ed-area").value } });
+      await B.api(`/api/instances/${S.id}/file`, { method: "PUT", json: { path: S.editPath, content: editor.getValue() } });
+      editor.markSaved();
       B.toast(`Сохранено: ${S.editPath}`);
     } catch (e) { B.toast(e.message, true); }
   }
@@ -324,13 +401,16 @@
       renderEnv();
     } catch {}
   }
+  const SECRET_KEY_MARKERS = ["TOKEN", "SECRET", "KEY", "PASS", "DATABASE_URL", "DSN", "URI"];
+  const isSecretKey = (k) => { const u = String(k || "").toUpperCase(); return SECRET_KEY_MARKERS.some((m) => u.includes(m)); };
   function renderEnv() {
     const w = $("env-rows"); w.textContent = "";
     if (!S.env.length) { w.appendChild(el("p", "sub-note", "Переменных пока нет. Добавь, например, BOT_TOKEN.")); return; }
     S.env.forEach((it, i) => {
       const r = el("div", "env-row");
-      const k = el("input", "mono"); k.placeholder = "BOT_TOKEN"; k.value = it.key; k.oninput = () => { it.key = k.value.trim(); };
+      const k = el("input", "mono"); k.placeholder = "BOT_TOKEN"; k.value = it.key;
       const v = el("input", "mono"); v.type = it.is_secret ? "password" : "text"; v.placeholder = it.keep_existing && it.masked ? `Скрыто (${it.masked})` : "значение"; v.value = it.value;
+      k.oninput = () => { it.key = k.value.trim(); it.is_secret = isSecretKey(it.key); v.type = it.is_secret ? "password" : "text"; };
       v.oninput = () => { it.value = v.value; it.keep_existing = false; };
       const d = el("button", "outline-btn danger sm", "✕"); d.type = "button"; d.onclick = () => { S.env.splice(i, 1); renderEnv(); };
       r.append(k, v, d); w.appendChild(r);
@@ -447,12 +527,13 @@
     const url = prompt("Публичный Git HTTPS URL:"); if (!url || !url.trim()) return;
     try { const r = await B.api(`/api/instances/${S.id}/clone`, { method: "POST", json: { git_url: url.trim() } }); B.toast(`Склонировано файлов: ${r.copied}`); loadDir(S.cwd); } catch (err) { B.toast(err.message, true); }
   };
-  $("ed-back").onclick = () => { $("fm-editor").classList.add("hidden"); $("fm-browser").classList.remove("hidden"); loadDir(S.cwd); };
-  $("ed-save").onclick = saveFile;
-  $("ed-area").onkeydown = (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveFile(); }
-    if (e.key === "Tab") { e.preventDefault(); const a = e.target, s = a.selectionStart, end = a.selectionEnd; a.value = a.value.slice(0, s) + "    " + a.value.slice(end); a.selectionStart = a.selectionEnd = s + 4; }
+  $("ed-back").onclick = () => {
+    if (!confirmDiscardEditor()) return;
+    S.editPath = null; editor.setDirty(false);
+    $("fm-editor").classList.add("hidden"); $("fm-browser").classList.remove("hidden"); loadDir(S.cwd);
   };
+  $("ed-save").onclick = saveFile;
+  window.addEventListener("resize", () => { if (S.id && S.sub === "console") loadInstHistory(); });
 
   $("su-save").onclick = async () => {
     try {

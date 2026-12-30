@@ -1,0 +1,11 @@
+BotDactyl bundles self-hosted SIL Open Font License 1.1 variable fonts:
+
+- BotDactyl Sans (`botdactyl-sans-cyr.woff2`, `botdactyl-sans-lat.woff2`):
+  Based on Onest (https://github.com/simpals/onest), Copyright (c) Simpals,
+  licensed under the SIL Open Font License, Version 1.1.
+
+- BotDactyl Mono (`botdactyl-mono-cyr.woff2`, `botdactyl-mono-lat.woff2`):
+  Based on JetBrains Mono (https://github.com/JetBrains/JetBrainsMono),
+  Copyright (c) JetBrains s.r.o., licensed under the SIL Open Font License, Version 1.1.
+
+Full text of SIL OFL 1.1: https://openfontlicense.org/open-font-license-official-text/

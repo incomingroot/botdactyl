@@ -299,6 +299,10 @@ def restore_backup(db: Any, data_dir: Path, backup_id: str) -> dict[str, Any]:
             if srv_dst.exists():
                 shutil.rmtree(srv_dst, ignore_errors=True)
             shutil.copytree(str(staged_srv), str(srv_dst))
+            try:
+                os.chmod(str(srv_dst), 0o711)
+            except OSError:
+                pass
     return {"ok": True, "restored_from": backup_id, "message": "Восстановление выполнено. Рекомендуется перезапустить панель."}
 
 

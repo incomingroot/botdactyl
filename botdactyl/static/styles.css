@@ -1,4 +1,40 @@
+/* Self-hosted BotDactyl Typography (SIL OFL 1.1: Onest + JetBrains Mono) */
+@font-face {
+  font-family: "BotDactyl Sans";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("/fonts/botdactyl-sans-cyr.woff2") format("woff2");
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: "BotDactyl Sans";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("/fonts/botdactyl-sans-lat.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "BotDactyl Mono";
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("/fonts/botdactyl-mono-cyr.woff2") format("woff2");
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: "BotDactyl Mono";
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("/fonts/botdactyl-mono-lat.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 :root {
+  --font-sans: "BotDactyl Sans", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, Arial, sans-serif;
+  --font-mono: "BotDactyl Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --bg: #131215;
   --panel: #19181d;
   --panel-alt: #1a1a1f;
@@ -35,10 +71,12 @@ html, body {
   min-height: 100%;
   background: var(--bg);
   color: var(--text);
-  font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  font-family: var(--font-sans);
   font-size: 14.5px;
   line-height: 1.58;
+  letter-spacing: -0.006em;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
 }
 
@@ -57,13 +95,13 @@ body::before {
 }
 
 .mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 .hidden { display: none !important; }
 .truncate { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 170px; display: inline-block; vertical-align: bottom; }
 code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 12.5px;
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -344,7 +382,7 @@ h2 {
   background: rgba(255, 255, 255, 0.035);
 }
 .nav-num {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--text-3);
   flex-shrink: 0;
@@ -798,11 +836,151 @@ h2 {
   background: #111014;
   border: 1px solid rgba(255, 255, 255, 0.08);
   color: #dcdbe3;
+  font-family: var(--font-mono);
   font-size: 12.6px;
   line-height: 1.62;
   white-space: pre-wrap;
   word-break: break-word;
 }
+.log-line { display: block; min-height: 1.62em; }
+.log-line.log-err { color: #f0a1a3; }
+.log-line.log-warn { color: #f0cb95; }
+.log-line.log-info { color: #b7dcf5; }
+.log-line.log-debug { color: #7e7c89; }
+.log-line.log-sys { color: #d9b6df; }
+
+/* IDE Code Editor (line numbers + active line + syntax highlight overlay) */
+.ide-shell {
+  position: relative;
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr);
+  height: 520px;
+  border-radius: 10px;
+  background: #0f0e13;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+  transition: border-color 0.2s var(--ease);
+}
+.ide-shell:focus-within {
+  border-color: rgba(242, 201, 158, 0.45);
+  box-shadow: 0 0 0 3px rgba(242, 201, 158, 0.07);
+}
+.ide-gutter {
+  overflow: hidden;
+  padding: 14px 0;
+  background: #141318;
+  border-right: 1px solid rgba(255, 255, 255, 0.07);
+  color: #5b5866;
+  font-family: var(--font-mono);
+  font-size: 12.6px;
+  line-height: 21px;
+  text-align: right;
+  user-select: none;
+}
+.ide-gutter > div {
+  padding: 0 11px 0 6px;
+  height: 21px;
+}
+.ide-gutter > div.active {
+  color: #f0c9a0;
+  font-weight: 600;
+}
+.ide-stage {
+  position: relative;
+  overflow: hidden;
+  min-width: 0;
+}
+.ide-active-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 21px;
+  background: rgba(255, 255, 255, 0.032);
+  border-left: 2px solid rgba(242, 201, 158, 0.55);
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform;
+}
+.ide-highlight,
+.ide-input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 14px 18px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 12.6px;
+  line-height: 21px;
+  letter-spacing: 0;
+  white-space: pre;
+  word-wrap: normal;
+  overflow: auto;
+  tab-size: 4;
+  font-variant-ligatures: contextual;
+}
+.ide-highlight {
+  z-index: 1;
+  pointer-events: none;
+  color: #e4e3ec;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.ide-highlight::-webkit-scrollbar {
+  display: none;
+}
+.ide-input {
+  z-index: 2;
+  color: transparent;
+  caret-color: #f2c99e;
+  resize: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+.ide-input:focus {
+  border: 0;
+  box-shadow: none;
+}
+.ide-input::selection {
+  background: rgba(156, 212, 242, 0.24);
+  color: transparent;
+}
+.ide-statusbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+.ide-status-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.ide-dirty {
+  color: #f2c99e;
+  font-weight: 600;
+}
+/* Syntax tokens tuned to BotDactyl obsidian + pastel palette */
+.tok-com { color: #6c697a; font-style: italic; }
+.tok-kw  { color: #dbb9e2; font-weight: 500; }
+.tok-str { color: #9fd3b3; }
+.tok-num { color: #efc9a1; }
+.tok-fn  { color: #9cd4f2; }
+.tok-bi  { color: #c7d6ec; }
+.tok-dec { color: #e9bd82; }
+.tok-op  { color: #9d9ba5; }
+
 .code-area {
   width: 100%;
   min-height: 490px;
@@ -811,6 +989,7 @@ h2 {
   background: #111014;
   border: 1px solid rgba(255, 255, 255, 0.09);
   color: #e4e3ea;
+  font-family: var(--font-mono);
   font-size: 12.6px;
   line-height: 1.6;
   resize: vertical;
