@@ -155,11 +155,49 @@ def _m3_down(conn: sqlite3.Connection) -> None:
     # SQLite column removal kept non-destructive to preserve compatibility on rollback.
 
 
+def _m4_up(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS instance_secrets (
+            instance_id TEXT NOT NULL,
+            key TEXT NOT NULL,
+            value_enc TEXT NOT NULL,
+            updated_at REAL NOT NULL,
+            PRIMARY KEY (instance_id, key),
+            FOREIGN KEY (instance_id) REFERENCES instances(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS scheduled_tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            instance_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            action TEXT NOT NULL CHECK(action IN ('restart', 'script')),
+            script_path TEXT NOT NULL DEFAULT '',
+            schedule_type TEXT NOT NULL CHECK(schedule_type IN ('interval', 'daily')),
+            interval_minutes INTEGER NOT NULL DEFAULT 60,
+            daily_time TEXT NOT NULL DEFAULT '03:00',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            last_run_at REAL NOT NULL DEFAULT 0,
+            last_status TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            FOREIGN KEY (instance_id) REFERENCES instances(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_tasks_inst ON scheduled_tasks(instance_id);
+        """
+    )
+
+
+def _m4_down(conn: sqlite3.Connection) -> None:
+    conn.execute("DROP TABLE IF EXISTS scheduled_tasks")
+    conn.execute("DROP TABLE IF EXISTS instance_secrets")
+
+
 # Ordered (version, name, up_fn, down_fn)
 MIGRATIONS: list[tuple[int, str, MigrationFn, MigrationFn]] = [
     (1, "baseline_core_tables", _m1_up, _m1_down),
     (2, "panel_settings_table", _m2_up, _m2_down),
     (3, "security_2fa_audit_isolation_meta", _m3_up, _m3_down),
+    (4, "instance_secrets_and_scheduler", _m4_up, _m4_down),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

@@ -160,7 +160,9 @@
               <h2>01. Список контейнеров</h2>
               <p class="sub-note" id="srv-meta-line">Всего: 0 · Запущено: 0 · Сбоев: 0 · Ресурсы: 0 МБ</p>
             </div>
-            <div class="inline-actions">
+            <div class="inline-actions wrap">
+              <button type="button" class="outline-btn sm" id="btn-bulk-start">Запустить все</button>
+              <button type="button" class="outline-btn sm" id="btn-bulk-stop">Остановить все</button>
               <button type="button" class="outline-btn" id="btn-srv-refresh">Обновить</button>
               <button type="button" class="outline-btn accent" id="btn-open-create">Создать сервер ↗</button>
             </div>
@@ -217,7 +219,14 @@
                   <span class="micro-label">STDOUT / STDERR</span>
                   <span class="mini-status" id="log-pill"><i class="s-dot" id="log-dot"></i><span id="log-state">Подкл…</span></span>
                 </div>
-                <div class="inline-actions">
+                <div class="inline-actions wrap">
+                  <select class="slim-input" id="log-level" title="Уровень логов">
+                    <option value="ALL">Все</option>
+                    <option value="INFO">INFO</option>
+                    <option value="WARN">WARN</option>
+                    <option value="ERROR">ERROR</option>
+                    <option value="DEBUG">DEBUG</option>
+                  </select>
                   <input type="search" class="slim-input" id="log-filter" placeholder="Фильтр…">
                   <label class="chk"><input type="checkbox" id="log-auto" checked><span>Авто</span></label>
                   <a class="outline-btn sm" id="log-dl" href="#" download>Скачать</a>
@@ -268,13 +277,23 @@
           <section id="sub-startup" class="sub-panel hidden">
             <div class="split-2">
               <div class="surface-box form-stack">
-                <span class="micro-label">КОМАНДА ЗАПУСКА</span>
+                <span class="micro-label">КОМАНДА ЗАПУСКА И ЛИМИТЫ</span>
                 <p class="sub-note">Запускается внутри <code>/app</code> с подстановкой виртуального окружения <code>venv</code>.</p>
                 <label class="field">
                   <span>Startup Command</span>
                   <input type="text" id="su-cmd" class="mono" placeholder="python bot.py">
                 </label>
-                <label class="chk"><input type="checkbox" id="su-autorestart"><span>Автоперезапуск при падении (до 8 попыток)</span></label>
+                <label class="field">
+                  <span>Версия Python для venv</span>
+                  <select id="su-python" class="mono"></select>
+                </label>
+                <div class="split-2">
+                  <label class="field"><span>CPU лимит (%)</span><input type="number" id="su-cpu" min="5" max="400" value="50"></label>
+                  <label class="field"><span>RAM лимит (МБ)</span><input type="number" id="su-mem" min="32" max="8192" value="256"></label>
+                  <label class="field"><span>Процессов (Tasks)</span><input type="number" id="su-tasks" min="8" max="1024" value="64"></label>
+                  <label class="field"><span>Диск лимит (МБ)</span><input type="number" id="su-disk" min="64" max="65536" value="1024"></label>
+                </div>
+                <label class="chk"><input type="checkbox" id="su-autorestart"><span>Автозапуск и автоперезапуск при падении</span></label>
                 <div><button type="button" class="pill-cta sm" id="su-save"><span>Сохранить Startup</span><span class="arrow">↗</span></button></div>
               </div>
               <div class="surface-box form-stack">
@@ -283,6 +302,58 @@
                 <textarea id="su-reqs" class="mono" rows="7" placeholder="aiogram>=3.13,<4&#10;aiohttp>=3.10"></textarea>
                 <div><button type="button" class="pill-cta sm" id="su-install"><span>Установить пакеты</span><span class="arrow">↗</span></button></div>
                 <p class="sub-note">Вывод <code>pip install</code> отображается в разделе <strong>Console</strong>.</p>
+              </div>
+            </div>
+
+            <div class="split-2" style="margin-top:16px;">
+              <div class="surface-box form-stack">
+                <div class="box-head">
+                  <span class="micro-label">ДЕПЛОЙ ИЗ GIT</span>
+                  <span class="sub-note mono" id="git-commit">—</span>
+                </div>
+                <label class="field"><span>Git HTTPS URL</span><input type="url" id="git-url" class="mono" placeholder="https://github.com/user/repo.git"></label>
+                <label class="field"><span>Ветка</span><input type="text" id="git-branch" class="mono" value="main"></label>
+                <label class="field"><span>Webhook URL (HMAC-SHA256)</span><input type="text" id="git-wh-url" class="mono" readonly></label>
+                <div id="git-wh-secret-box" class="alert hidden mono"></div>
+                <div class="inline-actions wrap">
+                  <button type="button" class="outline-btn sm" id="git-save">Сохранить Git</button>
+                  <button type="button" class="outline-btn sm" id="git-gen-secret">Секрет Webhook</button>
+                  <button type="button" class="outline-btn accent sm" id="git-deploy">Обновить из Git</button>
+                  <button type="button" class="outline-btn warn sm" id="git-rollback">Откатить коммит</button>
+                </div>
+              </div>
+
+              <div class="surface-box form-stack">
+                <span class="micro-label">ПЛАНИРОВЩИК ЗАДАЧ</span>
+                <div class="split-2">
+                  <label class="field"><span>Название</span><input type="text" id="tsk-name" placeholder="Ночной рестарт"></label>
+                  <label class="field">
+                    <span>Действие</span>
+                    <select id="tsk-action">
+                      <option value="restart">Перезапуск бота</option>
+                      <option value="script">Запуск .py скрипта</option>
+                    </select>
+                  </label>
+                </div>
+                <label class="field hidden" id="tsk-script-wrap"><span>Скрипт внутри /app</span><input type="text" id="tsk-script" class="mono" placeholder="tasks/cleanup.py"></label>
+                <div class="split-2">
+                  <label class="field">
+                    <span>Расписание</span>
+                    <select id="tsk-type">
+                      <option value="interval">Интервал (мин)</option>
+                      <option value="daily">Ежедневно (UTC)</option>
+                    </select>
+                  </label>
+                  <label class="field" id="tsk-int-wrap"><span>Каждые N минут</span><input type="number" id="tsk-interval" min="1" max="10080" value="60"></label>
+                  <label class="field hidden" id="tsk-time-wrap"><span>Время HH:MM UTC</span><input type="text" id="tsk-time" class="mono" value="03:00"></label>
+                </div>
+                <div><button type="button" class="outline-btn accent sm" id="tsk-add">+ Добавить задачу</button></div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead><tr><th>Задача</th><th>Тип</th><th>Статус</th><th class="num">✕</th></tr></thead>
+                    <tbody id="tsk-tbody"></tbody>
+                  </table>
+                </div>
               </div>
             </div>
           </section>
@@ -315,6 +386,7 @@
                 <span class="micro-label">ОБСЛУЖИВАНИЕ</span>
                 <p class="sub-note">Сброс удалит текущее окружение <code>venv</code> — при следующей установке пакетов оно создастся заново.</p>
                 <div class="inline-actions wrap">
+                  <button type="button" class="outline-btn accent" id="is-clone">Клонировать</button>
                   <button type="button" class="outline-btn warn" id="is-reset-venv">Сбросить venv</button>
                   <button type="button" class="outline-btn danger" id="is-delete">Удалить сервер</button>
                 </div>
@@ -625,8 +697,23 @@
       <form id="cm-form" class="form-stack">
         <label class="field"><span>Название</span><input type="text" id="cm-name" placeholder="My Bot" required></label>
         <label class="field"><span>Описание (опционально)</span><input type="text" id="cm-desc" placeholder="Назначение проекта"></label>
+        <div class="split-2">
+          <label class="field">
+            <span>Стартовый шаблон</span>
+            <select id="cm-tpl">
+              <option value="">Пустой контейнер</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Версия Python</span>
+            <select id="cm-python" class="mono"></select>
+          </label>
+        </div>
         <label class="field"><span>Команда запуска</span><input type="text" id="cm-cmd" class="mono" value="python bot.py" required></label>
-        <label class="field"><span>Git HTTPS URL (опционально)</span><input type="url" id="cm-git" placeholder="https://github.com/user/repo.git"></label>
+        <div class="split-2">
+          <label class="field"><span>Git HTTPS URL (опционально)</span><input type="url" id="cm-git" placeholder="https://github.com/user/repo.git"></label>
+          <label class="field"><span>Ветка Git</span><input type="text" id="cm-branch" class="mono" value="main"></label>
+        </div>
         <label class="chk"><input type="checkbox" id="cm-auto" checked><span>Автоперезапуск при падении</span></label>
         <div id="cm-err" class="alert alert-err hidden"></div>
         <div class="inline-actions end">

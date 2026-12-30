@@ -4,7 +4,43 @@
   const $ = B.$;
   const el = B.el;
 
-  const S = { list: [], id: null, cur: null, sub: "console", poll: null, logSSE: null, lines: [], filter: "", cwd: "", editPath: null, env: [] };
+  const S = { list: [], id: null, cur: null, sub: "console", poll: null, logSSE: null, lines: [], filter: "", level: "ALL", cwd: "", editPath: null, env: [], pythons: ["/usr/bin/python3"], templates: [] };
+
+  const LEVEL_RX = {
+    DEBUG: /\bDEBUG\b/i,
+    INFO: /\bINFO\b/i,
+    WARN: /\bWARN(?:ING)?\b/i,
+    ERROR: /\b(?:ERROR|CRITICAL|FATAL|TRACEBACK|EXCEPTION)\b/i,
+  };
+
+  async function loadMetaOptions() {
+    try {
+      const [tp, py] = await Promise.all([B.api("/api/templates"), B.api("/api/pythons")]);
+      S.templates = tp.templates || [];
+      S.pythons = py.pythons || ["/usr/bin/python3"];
+    } catch {}
+    const tplSel = $("cm-tpl");
+    if (tplSel && S.templates.length) {
+      tplSel.textContent = "";
+      for (const t of S.templates) {
+        const o = el("option", "", t.title);
+        o.value = t.id || "";
+        tplSel.appendChild(o);
+      }
+    }
+    for (const selId of ["cm-python", "su-python"]) {
+      const sel = $(selId);
+      if (!sel) continue;
+      const prev = sel.value;
+      sel.textContent = "";
+      for (const p of S.pythons) {
+        const o = el("option", "", p);
+        o.value = p;
+        sel.appendChild(o);
+      }
+      if (prev && S.pythons.includes(prev)) sel.value = prev;
+    }
+  }
 
   function stInfo(st) {
     return ({
@@ -81,8 +117,20 @@
       $("nav-quick-list").textContent = "";
       renderHeader(inst);
       updateLiveStats(inst);
+      await loadMetaOptions();
       $("su-cmd").value = inst.startup_cmd;
+      $("su-python").value = inst.python_bin || S.pythons[0] || "/usr/bin/python3";
+      $("su-cpu").value = inst.cpu_quota_pct || 50;
+      $("su-mem").value = inst.mem_limit_mb || 256;
+      $("su-tasks").value = inst.tasks_max || 64;
+      $("su-disk").value = inst.disk_limit_mb || 1024;
       $("su-autorestart").checked = Boolean(inst.auto_restart);
+      $("git-url").value = inst.git_url || "";
+      $("git-branch").value = inst.git_branch || "main";
+      $("git-wh-url").value = `${location.origin}/api/webhooks/git/${inst.id}`;
+      $("git-commit").textContent = inst.curr_commit ? `commit: ${inst.curr_commit.slice(0, 8)}` : "commit: —";
+      $("git-rollback").disabled = !inst.prev_commit;
+      $("git-wh-secret-box").classList.add("hidden");
       $("is-name").value = inst.name;
       $("is-desc").value = inst.description || "";
       switchSub("console");
@@ -140,7 +188,7 @@
     if (sub !== "console") stopLog();
     if (sub === "console") startLog();
     else if (sub === "files") { $("fm-editor").classList.add("hidden"); $("fm-browser").classList.remove("hidden"); loadDir(S.cwd); }
-    else if (sub === "startup") loadStartupReqs();
+    else if (sub === "startup") { loadStartupReqs(); loadTasks(); }
     else if (sub === "env") loadEnv();
   }
 
@@ -148,7 +196,8 @@
   function renderConsole() {
     const pre = $("console-out");
     const q = S.filter.trim().toLowerCase();
-    const out = q ? S.lines.filter((l) => l.toLowerCase().includes(q)) : S.lines;
+    const rx = LEVEL_RX[S.level] || null;
+    const out = S.lines.filter((l) => (!rx || rx.test(l)) && (!q || l.toLowerCase().includes(q)));
     pre.textContent = out.length ? out.join("\n") : "Консоль пуста. Нажми Start для запуска контейнера.";
     if ($("log-auto").checked) pre.scrollTop = pre.scrollHeight;
   }
@@ -254,12 +303,54 @@
     });
   }
 
+  async function loadTasks() {
+    if (!S.id) return;
+    try {
+      const r = await B.api(`/api/instances/${S.id}/tasks`);
+      const tb = $("tsk-tbody"); tb.textContent = "";
+      const list = r.tasks || [];
+      if (!list.length) {
+        const tr = el("tr"), td = el("td", "sub-note", "Задач пока нет."); td.colSpan = 4; tr.appendChild(td); tb.appendChild(tr); return;
+      }
+      for (const t of list) {
+        const tr = el("tr");
+        const when = t.schedule_type === "daily" ? `${t.daily_time} UTC` : `/${t.interval_minutes}m`;
+        const delTd = el("td", "num");
+        const b = el("button", "outline-btn danger sm", "✕"); b.type = "button";
+        b.onclick = async () => {
+          try { await B.api(`/api/instances/${S.id}/tasks/${t.id}`, { method: "DELETE" }); loadTasks(); } catch (e) { B.toast(e.message, true); }
+        };
+        delTd.appendChild(b);
+        tr.append(
+          el("td", "", t.name),
+          el("td", "mono", `${t.action} · ${when}`),
+          el("td", "mono", t.last_status || "ожидание"),
+          delTd
+        );
+        tb.appendChild(tr);
+      }
+    } catch {}
+  }
+
   // Bindings
-  const openCreate = () => { $("cm-form").reset(); $("cm-cmd").value = "python bot.py"; $("cm-err").classList.add("hidden"); $("create-modal").classList.remove("hidden"); };
+  const openCreate = async () => {
+    $("cm-form").reset();
+    $("cm-cmd").value = "python bot.py";
+    $("cm-branch").value = "main";
+    $("cm-err").classList.add("hidden");
+    await loadMetaOptions();
+    $("create-modal").classList.remove("hidden");
+  };
   const closeCreate = () => $("create-modal").classList.add("hidden");
   B.openCreateModal = openCreate;
   B.onInstanceSub = (sub) => { if (S.id) switchSub(sub); };
 
+  $("btn-bulk-start").onclick = async () => {
+    try { const r = await B.api("/api/instances/bulk", { method: "POST", json: { action: "start_all" } }); B.toast(`Запущено: ${r.affected.length}${r.errors.length ? `, ошибок: ${r.errors.length}` : ""}`); refresh(); } catch (e) { B.toast(e.message, true); }
+  };
+  $("btn-bulk-stop").onclick = async () => {
+    try { const r = await B.api("/api/instances/bulk", { method: "POST", json: { action: "stop_all" } }); B.toast(`Остановлено: ${r.affected.length}`); refresh(); } catch (e) { B.toast(e.message, true); }
+  };
   $("btn-srv-refresh").onclick = () => { refresh(); B.toast("Обновлено"); };
   $("btn-open-create").onclick = openCreate;
   $("cm-close").onclick = $("cm-cancel").onclick = closeCreate;
@@ -267,7 +358,19 @@
   $("cm-form").onsubmit = async (e) => {
     e.preventDefault(); $("cm-err").classList.add("hidden"); $("cm-submit").disabled = true;
     try {
-      const inst = await B.api("/api/instances", { method: "POST", json: { name: $("cm-name").value.trim(), description: $("cm-desc").value.trim(), startup_cmd: $("cm-cmd").value.trim(), git_url: $("cm-git").value.trim(), auto_restart: $("cm-auto").checked } });
+      const inst = await B.api("/api/instances", {
+        method: "POST",
+        json: {
+          name: $("cm-name").value.trim(),
+          description: $("cm-desc").value.trim(),
+          template: $("cm-tpl").value,
+          python_bin: $("cm-python").value || "/usr/bin/python3",
+          startup_cmd: $("cm-cmd").value.trim(),
+          git_url: $("cm-git").value.trim(),
+          git_branch: $("cm-branch").value.trim() || "main",
+          auto_restart: $("cm-auto").checked,
+        },
+      });
       closeCreate(); await refresh(); openInstance(inst.id); B.toast("Сервер создан");
     } catch (err) { $("cm-err").textContent = err.message; $("cm-err").classList.remove("hidden"); } finally { $("cm-submit").disabled = false; }
   };
@@ -278,6 +381,7 @@
   $("pwr-stop").onclick = () => power("stop");
   $("pwr-kill").onclick = () => confirm("Принудительно завершить процесс (SIGKILL)?") && power("kill");
   $("srv-subnav").onclick = (e) => { const b = e.target.closest(".it-btn"); if (b) switchSub(b.dataset.sub); };
+  $("log-level").onchange = (e) => { S.level = e.target.value; renderConsole(); };
   $("log-filter").oninput = (e) => { S.filter = e.target.value; renderConsole(); };
   $("log-clear").onclick = async () => { if (!S.id) return; await B.api(`/api/instances/${S.id}/logs/clear`, { method: "POST", json: {} }); S.lines = []; renderConsole(); };
 
@@ -311,10 +415,78 @@
   };
 
   $("su-save").onclick = async () => {
-    try { const r = await B.api(`/api/instances/${S.id}`, { method: "PATCH", json: { startup_cmd: $("su-cmd").value.trim(), auto_restart: $("su-autorestart").checked } }); S.cur = r; renderHeader(r); B.toast("Startup сохранён"); } catch (e) { B.toast(e.message, true); }
+    try {
+      const r = await B.api(`/api/instances/${S.id}`, {
+        method: "PATCH",
+        json: {
+          startup_cmd: $("su-cmd").value.trim(),
+          python_bin: $("su-python").value || "/usr/bin/python3",
+          cpu_quota_pct: Number($("su-cpu").value || 50),
+          mem_limit_mb: Number($("su-mem").value || 256),
+          tasks_max: Number($("su-tasks").value || 64),
+          disk_limit_mb: Number($("su-disk").value || 1024),
+          auto_restart: $("su-autorestart").checked,
+        },
+      });
+      S.cur = r; renderHeader(r); B.toast("Startup и лимиты сохранены");
+    } catch (e) { B.toast(e.message, true); }
   };
   $("su-install").onclick = async () => {
     try { const r = await B.api(`/api/instances/${S.id}/packages`, { method: "POST", json: { requirements: $("su-reqs").value } }); B.toast(r.message); if (r.started) switchSub("console"); } catch (e) { B.toast(e.message, true); }
+  };
+  $("git-save").onclick = async () => {
+    try {
+      const r = await B.api(`/api/instances/${S.id}/git`, { method: "PUT", json: { git_url: $("git-url").value.trim(), git_branch: $("git-branch").value.trim() || "main" } });
+      S.cur = r; B.toast("Git-настройки сохранены");
+    } catch (e) { B.toast(e.message, true); }
+  };
+  $("git-gen-secret").onclick = async () => {
+    try {
+      const r = await B.api(`/api/instances/${S.id}/git`, { method: "PUT", json: { git_url: $("git-url").value.trim(), git_branch: $("git-branch").value.trim() || "main", rotate_secret: true } });
+      const box = $("git-wh-secret-box");
+      box.textContent = `Секрет (сохраните сейчас): ${r.webhook_secret}`;
+      box.classList.remove("hidden");
+      B.toast("Секрет webhook обновлён");
+    } catch (e) { B.toast(e.message, true); }
+  };
+  $("git-deploy").onclick = async () => {
+    try {
+      const r = await B.api(`/api/instances/${S.id}/git/deploy`, { method: "POST", json: { branch: $("git-branch").value.trim() || "main" } });
+      $("git-commit").textContent = r.curr_commit ? `commit: ${r.curr_commit.slice(0, 8)}` : "commit: —";
+      $("git-rollback").disabled = !r.prev_commit;
+      B.toast(`Деплой выполнен: ${r.copied} файлов`);
+    } catch (e) { B.toast(e.message, true); }
+  };
+  $("git-rollback").onclick = async () => {
+    if (!confirm("Откатить файлы бота на предыдущий снимок?")) return;
+    try {
+      const r = await B.api(`/api/instances/${S.id}/git/rollback`, { method: "POST", json: {} });
+      $("git-commit").textContent = r.curr_commit ? `commit: ${r.curr_commit.slice(0, 8)}` : "commit: —";
+      B.toast(`Откат выполнен: ${r.restored} файлов`);
+    } catch (e) { B.toast(e.message, true); }
+  };
+  $("tsk-action").onchange = () => $("tsk-script-wrap").classList.toggle("hidden", $("tsk-action").value !== "script");
+  $("tsk-type").onchange = () => {
+    const isDaily = $("tsk-type").value === "daily";
+    $("tsk-int-wrap").classList.toggle("hidden", isDaily);
+    $("tsk-time-wrap").classList.toggle("hidden", !isDaily);
+  };
+  $("tsk-add").onclick = async () => {
+    try {
+      await B.api(`/api/instances/${S.id}/tasks`, {
+        method: "POST",
+        json: {
+          name: $("tsk-name").value.trim(),
+          action: $("tsk-action").value,
+          script_path: $("tsk-script").value.trim(),
+          schedule_type: $("tsk-type").value,
+          interval_minutes: Number($("tsk-interval").value || 60),
+          daily_time: $("tsk-time").value.trim() || "03:00",
+        },
+      });
+      $("tsk-name").value = ""; $("tsk-script").value = "";
+      loadTasks(); B.toast("Задача добавлена");
+    } catch (e) { B.toast(e.message, true); }
   };
 
   $("env-add").onclick = () => { S.env.push({ key: "", value: "", masked: "", is_secret: false, keep_existing: false }); renderEnv(); };
@@ -324,6 +496,11 @@
 
   $("is-save").onclick = async () => {
     try { const r = await B.api(`/api/instances/${S.id}`, { method: "PATCH", json: { name: $("is-name").value.trim(), description: $("is-desc").value.trim() } }); S.cur = r; renderHeader(r); $("nav-inst-label").textContent = r.name.toUpperCase(); B.toast("Сохранено"); } catch (e) { B.toast(e.message, true); }
+  };
+  $("is-clone").onclick = async () => {
+    const nm = prompt("Название клона:", `${S.cur?.name || "Bot"} (copy)`);
+    if (nm === null) return;
+    try { const r = await B.api(`/api/instances/${S.id}/clone-bot`, { method: "POST", json: { name: nm.trim() } }); B.toast("Клон создан"); await refresh(); openInstance(r.id); } catch (e) { B.toast(e.message, true); }
   };
   $("is-reset-venv").onclick = async () => {
     if (!confirm("Удалить виртуальное окружение (venv)?")) return;

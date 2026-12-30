@@ -450,37 +450,77 @@ class PanelDB:
 
     def create_instance(self, data: dict[str, Any]) -> dict[str, Any]:
         now = time.time()
+        inst_id = data["id"]
         with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO instances (id, name, description, startup_cmd, auto_restart, desired_state, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO instances (
+                    id, name, description, startup_cmd, auto_restart, desired_state,
+                    cpu_quota_pct, mem_limit_mb, tasks_max, disk_limit_mb, python_bin,
+                    git_url, git_branch, git_webhook_secret_enc, prev_commit, curr_commit,
+                    owner_id, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    data["id"],
+                    inst_id,
                     data["name"],
                     data.get("description", ""),
                     data.get("startup_cmd", "python bot.py"),
                     1 if data.get("auto_restart", True) else 0,
                     data.get("desired_state", "stopped"),
+                    int(data.get("cpu_quota_pct", 50)),
+                    int(data.get("mem_limit_mb", 256)),
+                    int(data.get("tasks_max", 64)),
+                    int(data.get("disk_limit_mb", 1024)),
+                    str(data.get("python_bin", "/usr/bin/python3")),
+                    str(data.get("git_url", "")),
+                    str(data.get("git_branch", "main")),
+                    str(data.get("git_webhook_secret_enc", "")),
+                    str(data.get("prev_commit", "")),
+                    str(data.get("curr_commit", "")),
+                    data.get("owner_id"),
                     now,
                     now,
                 ),
             )
             self._conn.commit()
-        inst = self.get_instance(data["id"])
+        inst = self.get_instance(inst_id)
         assert inst is not None
         return inst
 
     def update_instance(self, inst_id: str, fields: dict[str, Any]) -> dict[str, Any] | None:
-        allowed = {"name", "description", "startup_cmd", "auto_restart", "desired_state"}
+        allowed = {
+            "name",
+            "description",
+            "startup_cmd",
+            "auto_restart",
+            "desired_state",
+            "cpu_quota_pct",
+            "mem_limit_mb",
+            "tasks_max",
+            "disk_limit_mb",
+            "python_bin",
+            "git_url",
+            "git_branch",
+            "git_webhook_secret_enc",
+            "prev_commit",
+            "curr_commit",
+            "owner_id",
+        }
+        int_fields = {"cpu_quota_pct", "mem_limit_mb", "tasks_max", "disk_limit_mb"}
         updates: list[str] = []
         values: list[Any] = []
         for k, v in fields.items():
             if k not in allowed:
                 continue
             updates.append(f"{k} = ?")
-            values.append((1 if v else 0) if k == "auto_restart" else v)
+            if k == "auto_restart":
+                values.append(1 if v else 0)
+            elif k in int_fields:
+                values.append(int(v))
+            else:
+                values.append(v)
         if not updates:
             return self.get_instance(inst_id)
         updates.append("updated_at = ?")
@@ -496,6 +536,112 @@ class PanelDB:
     def delete_instance(self, inst_id: str) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM instances WHERE id = ?", (inst_id,))
+            self._conn.commit()
+
+    # Encrypted instance secrets
+    def get_instance_secrets(self, inst_id: str) -> dict[str, str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT key, value_enc FROM instance_secrets WHERE instance_id = ?",
+                (inst_id,),
+            ).fetchall()
+        out: dict[str, str] = {}
+        for r in rows:
+            val = self.secret_box.decrypt(str(r["value_enc"]))
+            if val is not None:
+                out[str(r["key"])] = val
+        return out
+
+    def set_instance_secrets(self, inst_id: str, secrets_map: dict[str, str]) -> None:
+        now = time.time()
+        with self._lock:
+            self._conn.execute("DELETE FROM instance_secrets WHERE instance_id = ?", (inst_id,))
+            for k, v in secrets_map.items():
+                self._conn.execute(
+                    """
+                    INSERT INTO instance_secrets (instance_id, key, value_enc, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (inst_id, str(k), self.secret_box.encrypt(str(v)), now),
+                )
+            self._conn.commit()
+
+    def get_git_webhook_secret(self, inst_id: str) -> str:
+        inst = self.get_instance(inst_id)
+        if not inst or not inst.get("git_webhook_secret_enc"):
+            return ""
+        return self.secret_box.decrypt(str(inst["git_webhook_secret_enc"])) or ""
+
+    def set_git_webhook_secret(self, inst_id: str, raw_secret: str) -> None:
+        enc = self.secret_box.encrypt(raw_secret) if raw_secret else ""
+        self.update_instance(inst_id, {"git_webhook_secret_enc": enc})
+
+    # Scheduled tasks
+    def list_scheduled_tasks(self, inst_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM scheduled_tasks WHERE instance_id = ? ORDER BY id ASC",
+                (inst_id,),
+            ).fetchall()
+        return [{**dict(r), "enabled": bool(r["enabled"])} for r in rows]
+
+    def list_all_scheduled_tasks(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM scheduled_tasks WHERE enabled = 1 ORDER BY id ASC"
+            ).fetchall()
+        return [{**dict(r), "enabled": bool(r["enabled"])} for r in rows]
+
+    def create_scheduled_task(self, inst_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        action = str(data.get("action", "restart")).strip()
+        if action not in ("restart", "script"):
+            raise ValueError("Действие задачи: restart или script")
+        sched_type = str(data.get("schedule_type", "interval")).strip()
+        if sched_type not in ("interval", "daily"):
+            raise ValueError("Тип расписания: interval или daily")
+        name = str(data.get("name", "")).strip()[:64] or (f"Рестарт ({sched_type})" if action == "restart" else "Скрипт")
+        script_path = str(data.get("script_path", "")).strip()[:200] if action == "script" else ""
+        if action == "script" and not script_path:
+            raise ValueError("Укажи путь к .py скрипту внутри /app")
+        interval_min = max(1, min(10080, int(data.get("interval_minutes") or 60)))
+        daily_time = str(data.get("daily_time") or "03:00").strip()
+        if sched_type == "daily":
+            parts = daily_time.split(":")
+            if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit() and 0 <= int(parts[0]) <= 23 and 0 <= int(parts[1]) <= 59):
+                raise ValueError("Время daily должно быть в формате HH:MM (UTC)")
+            daily_time = f"{int(parts[0]):02d}:{int(parts[1]):02d}"
+        now = time.time()
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO scheduled_tasks (
+                    instance_id, name, action, script_path, schedule_type,
+                    interval_minutes, daily_time, enabled, last_run_at, last_status, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?)
+                """,
+                (inst_id, name, action, script_path, sched_type, interval_min, daily_time, 1 if data.get("enabled", True) else 0, now),
+            )
+            tid = int(cur.lastrowid)
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM scheduled_tasks WHERE id = ?", (tid,)).fetchone()
+        return {**dict(row), "enabled": bool(row["enabled"])}
+
+    def delete_scheduled_task(self, inst_id: str, task_id: int) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM scheduled_tasks WHERE instance_id = ? AND id = ?",
+                (inst_id, int(task_id)),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def mark_task_run(self, task_id: int, ts: float, status: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE scheduled_tasks SET last_run_at = ?, last_status = ? WHERE id = ?",
+                (ts, str(status)[:200], int(task_id)),
+            )
             self._conn.commit()
 
     # Settings key/value store

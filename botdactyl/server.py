@@ -22,9 +22,17 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from instance_manager import InstanceManager, MAX_UPLOAD_BYTES
+from bot_templates import BOT_TEMPLATES
+from instance_manager import InstanceManager, MAX_UPLOAD_BYTES, list_installed_pythons
 from panel_db import DATA_DIR, PanelDB, RateLimiter, SESSION_TTL_SECONDS
-from security import build_otpauth_uri, extract_client_ip, generate_backup_codes, generate_totp_secret
+from scheduler import TaskScheduler
+from security import (
+    build_otpauth_uri,
+    extract_client_ip,
+    generate_backup_codes,
+    generate_totp_secret,
+    verify_github_signature,
+)
 from updater import (
     check_github_release,
     get_configured_repo,
@@ -81,8 +89,8 @@ EXCLUDED_FSTYPES = {
     "debugfs", "tracefs", "securityfs", "fusectl", "configfs", "pstore",
     "devpts", "mqueue", "hugetlbfs", "autofs", "efivarfs",
 }
-PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
-CLK_TCK = os.sysconf("SC_CLK_TCK")
+PAGE_SIZE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
+CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 
 
 def read_text(path: str, default: str = "") -> str:
@@ -468,6 +476,7 @@ class MetricsCollector:
 collector: MetricsCollector
 panel_db: PanelDB
 mgr: InstanceManager
+scheduler: TaskScheduler
 login_limiter = RateLimiter(max_attempts=8, window_sec=300.0)
 sse_sem = threading.Semaphore(MAX_SSE_CLIENTS)
 
@@ -697,6 +706,18 @@ class Handler(BaseHTTPRequestHandler):
             self._json(collector.get_full()[1])
         elif path == "/api/vps/stream":
             self._sse_metrics()
+        elif path == "/api/templates":
+            self._json({
+                "templates": [
+                    {"id": "", "title": "Пустой контейнер", "description": "Чистый Python без шаблонов"},
+                    *[
+                        {"id": k, "title": v["title"], "description": v["description"], "startup_cmd": v["startup_cmd"]}
+                        for k, v in BOT_TEMPLATES.items()
+                    ],
+                ]
+            })
+        elif path == "/api/pythons":
+            self._json({"pythons": list_installed_pythons()})
         elif path == "/api/instances":
             self._json({"instances": mgr.list_instances(), "summary": mgr.get_summary()})
         elif path == "/api/settings/summary":
@@ -759,7 +780,11 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/instances/([a-z0-9]+)/logs", path)
             if m:
                 t = (qs.get("tail") or ["250"])[0]
-                self._exec(lambda: mgr.get_logs(m.group(1), int(t) if t.isdigit() else 250)); return
+                lvl = (qs.get("level") or ["ALL"])[0]
+                self._exec(lambda: mgr.get_logs(m.group(1), int(t) if t.isdigit() else 250, lvl)); return
+            m = re.fullmatch(r"/api/instances/([a-z0-9]+)/tasks", path)
+            if m:
+                self._exec(lambda: {"tasks": panel_db.list_scheduled_tasks(m.group(1))}); return
             m = re.fullmatch(r"/api/instances/([a-z0-9]+)/logs/stream", path)
             if m:
                 self._sse_logs(m.group(1)); return
@@ -775,6 +800,32 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         path, qs = parsed.path, parse_qs(parsed.query)
+        m_wh = re.fullmatch(r"/api/webhooks/git/([a-z0-9]{6,20})", path)
+        if m_wh:
+            iid = m_wh.group(1)
+            secret = panel_db.get_git_webhook_secret(iid)
+            if not secret:
+                self._json({"error": "Webhook не настроен"}, HTTPStatus.FORBIDDEN); return
+            try:
+                raw = self._read_body(MAX_JSON_BYTES)
+            except ValueError as e:
+                self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST); return
+            sig = self.headers.get("X-Hub-Signature-256", "")
+            if not verify_github_signature(secret, raw, sig):
+                panel_db.log_audit(None, "webhook", "git.webhook_rejected", iid, self._ip())
+                self._json({"error": "Неверная подпись HMAC"}, HTTPStatus.FORBIDDEN); return
+            try:
+                payload = json.loads(raw.decode("utf-8")) if raw else {}
+            except Exception:
+                payload = {}
+            ref = str(payload.get("ref", ""))
+            inst = panel_db.get_instance(iid)
+            if not inst:
+                self._json({"error": "Не найдено"}, HTTPStatus.NOT_FOUND); return
+            target_br = str(inst.get("git_branch") or "main")
+            if ref and ref != f"refs/heads/{target_br}":
+                self._json({"ok": True, "skipped": f"branch {ref}"}); return
+            self._exec(lambda: (panel_db.log_audit(None, "webhook", "git.webhook_deploy", iid, self._ip(), target_br), mgr.git_deploy(iid, target_br))[1]); return
         if path == "/api/auth/login":
             ip = self._ip()
             blocked, ra = login_limiter.is_blocked(ip)
@@ -886,8 +937,32 @@ class Handler(BaseHTTPRequestHandler):
                 return trigger_update_request(DATA_DIR, s["username"])
             self._exec(act); return
         if path == "/api/instances":
-            self._exec(lambda: mgr.create_instance(self._read_json())); return
+            self._exec(lambda: mgr.create_instance(self._read_json(), owner_id=s["user_id"])); return
+        if path == "/api/instances/bulk":
+            def act():
+                b = self._read_json()
+                res = mgr.bulk_action(str(b.get("action", "")))
+                panel_db.log_audit(s["user_id"], s["username"], f"instance.{res['action']}", "", self._ip(), f"count={len(res['affected'])}")
+                return res
+            self._exec(act); return
 
+        m = re.fullmatch(r"/api/instances/([a-z0-9]+)/clone-bot", path)
+        if m:
+            self._exec(lambda: mgr.clone_instance(m.group(1), str(self._read_json().get("name", "")), owner_id=s["user_id"])); return
+        m = re.fullmatch(r"/api/instances/([a-z0-9]+)/git/deploy", path)
+        if m:
+            self._exec(lambda: mgr.git_deploy(m.group(1), str(self._read_json().get("branch", "")).strip() or None)); return
+        m = re.fullmatch(r"/api/instances/([a-z0-9]+)/git/rollback", path)
+        if m:
+            self._exec(lambda: mgr.git_rollback(m.group(1))); return
+        m = re.fullmatch(r"/api/instances/([a-z0-9]+)/tasks", path)
+        if m:
+            def act():
+                iid = m.group(1)
+                if not panel_db.get_instance(iid):
+                    raise KeyError("Контейнер не найден")
+                return panel_db.create_scheduled_task(iid, self._read_json())
+            self._exec(act); return
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)/upload", path)
         if m:
             rel = unquote((qs.get("path") or [""])[0])
@@ -905,7 +980,7 @@ class Handler(BaseHTTPRequestHandler):
             elif act == "restart": self._exec(lambda: mgr.restart_instance(iid))
             elif act == "mkdir": self._exec(lambda: mgr.mkdir(iid, str(self._read_json().get("path", ""))))
             elif act == "rename": self._exec(lambda: (b := self._read_json(), mgr.rename_entry(iid, str(b.get("old_path", "")), str(b.get("new_path", ""))))[1])
-            elif act == "clone": self._exec(lambda: mgr.clone_repo(iid, str(self._read_json().get("git_url", ""))))
+            elif act == "clone": self._exec(lambda: (b := self._read_json(), mgr.clone_repo(iid, str(b.get("git_url", "")), str(b.get("branch", "main"))))[1])
             elif act == "packages": self._exec(lambda: mgr.install_packages(iid, str(self._read_json().get("requirements", ""))))
             elif act == "venv-reset": self._exec(lambda: mgr.reset_venv(iid))
             elif act == "logs/clear": self._exec(lambda: (mgr.clear_logs(iid), {"ok": True})[1])
@@ -937,6 +1012,9 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)/env", path)
         if m:
             self._exec(lambda: mgr.save_env(m.group(1), self._read_json().get("items", []))); return
+        m = re.fullmatch(r"/api/instances/([a-z0-9]+)/git", path)
+        if m:
+            self._exec(lambda: (b := self._read_json(), mgr.set_git_config(m.group(1), str(b.get("git_url", "")), str(b.get("git_branch", "main")), bool(b.get("rotate_secret", False))))[1]); return
         self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
     def do_PATCH(self) -> None:
@@ -968,11 +1046,14 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)/file", path)
         if m:
             self._exec(lambda: (mgr.delete_entry(m.group(1), unquote((qs.get("path") or [""])[0])), {"ok": True})[1]); return
+        m = re.fullmatch(r"/api/instances/([a-z0-9]+)/tasks/([0-9]+)", path)
+        if m:
+            self._exec(lambda: {"ok": panel_db.delete_scheduled_task(m.group(1), int(m.group(2)))}); return
         self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
 
 def main() -> None:
-    global collector, panel_db, mgr
+    global collector, panel_db, mgr, scheduler
     panel_db = PanelDB()
     if not panel_db.has_users():
         u = os.environ.get("BOTDACTYL_INIT_USER", "admin")
@@ -989,11 +1070,14 @@ def main() -> None:
     collector.start()
     mgr = InstanceManager(panel_db)
     mgr.start_supervisor()
+    scheduler = TaskScheduler(panel_db, mgr.run_scheduled_task)
+    scheduler.start()
 
     httpd = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
     httpd.daemon_threads = True
 
     def stop_sig(_s: int, _f: Any) -> None:
+        scheduler.stop()
         collector.stop()
         mgr.shutdown()
         threading.Thread(target=httpd.shutdown, daemon=True).start()
@@ -1003,6 +1087,7 @@ def main() -> None:
     try:
         httpd.serve_forever()
     finally:
+        scheduler.stop()
         collector.stop()
         mgr.shutdown()
         panel_db.close()
