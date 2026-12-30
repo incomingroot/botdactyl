@@ -75,6 +75,8 @@ STATIC_FILES: dict[str, tuple[str, str]] = {
     "/fonts/botdactyl-sans-lat.woff2": ("fonts/botdactyl-sans-lat.woff2", "font/woff2"),
     "/fonts/botdactyl-mono-cyr.woff2": ("fonts/botdactyl-mono-cyr.woff2", "font/woff2"),
     "/fonts/botdactyl-mono-lat.woff2": ("fonts/botdactyl-mono-lat.woff2", "font/woff2"),
+    "/fonts/botdactyl-small-cyr.woff2": ("fonts/botdactyl-small-cyr.woff2", "font/woff2"),
+    "/fonts/botdactyl-small-lat.woff2": ("fonts/botdactyl-small-lat.woff2", "font/woff2"),
 }
 
 SERVICE_ALLOWLIST: list[tuple[str, str]] = [
@@ -1129,7 +1131,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/settings/notifications/test":
             if not self._require_admin(s):
                 return
-            self._json({"results": notifier.dispatch_now(f"🔔 BotDactyl ({PUBLIC_DOMAIN}): тестовое уведомление.")}); return
+            def act():
+                try:
+                    body = self._read_json()
+                except ValueError:
+                    body = {}
+                return {"results": notifier.test_dispatch(f"🔔 BotDactyl ({PUBLIC_DOMAIN}): тестовое уведомление.", body)}
+            self._exec(act); return
         if path == "/api/backups":
             if not self._require_admin(s):
                 return

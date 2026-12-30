@@ -57,8 +57,14 @@
       <!-- Block 1: Metadata Card -->
       <div class="side-card meta-card">
         <div class="meta-head-row">
-          <div class="micro-label">О СЕРВЕРЕ</div>
-          <button type="button" class="kbd-trigger mono" id="btn-cmdk" title="Быстрый переход (Ctrl+K)">Ctrl+K</button>
+          <div class="micro-label" id="side-brand">BOTDACTYL</div>
+          <div class="inline-actions" style="gap:5px;">
+            <button type="button" class="kbd-trigger mono" id="btn-cmdk" title="Быстрый переход (Ctrl+K)">Ctrl+K</button>
+            <button type="button" class="theme-btn icon-only" id="btn-theme" title="Переключить тему (Alt+T)">
+              <span class="theme-icon" id="theme-icon" aria-hidden="true">☀</span>
+              <span class="sr-only" id="theme-label">Светлая тема</span>
+            </button>
+          </div>
         </div>
         <dl class="meta-rows">
           <div>
@@ -121,17 +127,8 @@
       </div>
     </div>
 
-    <!-- Main Content Column -->
+    <!-- Main Content Column (pure content, panel lives strictly on the left) -->
     <main class="main-col">
-      <div class="top-bar">
-        <span class="top-bar-hint sub-note">BotDactyl Control</span>
-        <div class="inline-actions">
-          <button type="button" class="theme-btn" id="btn-theme" title="Переключить тему (Светлая / Тёмная)">
-            <span class="theme-icon" id="theme-icon" aria-hidden="true">☀</span>
-            <span id="theme-label">Светлая тема</span>
-          </button>
-        </div>
-      </div>
 
       <!-- ==================== TAB: SERVERS ==================== -->
       <div id="tab-servers" class="view-panel active">
@@ -324,10 +321,15 @@
 
           <!-- Startup -->
           <section id="sub-startup" class="sub-panel hidden">
-            <div class="split-2">
-              <div class="surface-box form-stack">
-                <span class="micro-label">КОМАНДА ЗАПУСКА И ЛИМИТЫ</span>
-                <p class="sub-note">Запускается внутри <code>/app</code> с подстановкой виртуального окружения <code>venv</code>.</p>
+            <div class="surface-box form-stack">
+              <div class="box-head">
+                <div>
+                  <span class="micro-label">КОМАНДА ЗАПУСКА И ЛИМИТЫ</span>
+                  <p class="sub-note">Запускается внутри <code>/app</code> с подстановкой виртуального окружения <code>venv</code>.</p>
+                </div>
+                <button type="button" class="pill-cta sm" id="su-save"><span>Сохранить Startup</span><span class="arrow">↗</span></button>
+              </div>
+              <div class="split-2">
                 <label class="field">
                   <span>Startup Command</span>
                   <input type="text" id="su-cmd" class="mono" placeholder="python bot.py">
@@ -336,34 +338,33 @@
                   <span>Версия Python для venv</span>
                   <select id="su-python" class="mono"></select>
                 </label>
-                <div class="split-2">
-                  <label class="field"><span>CPU лимит (%)</span><input type="number" id="su-cpu" min="5" max="400" value="50"></label>
-                  <label class="field"><span>RAM лимит (МБ)</span><input type="number" id="su-mem" min="32" max="8192" value="256"></label>
-                  <label class="field"><span>Процессов (Tasks)</span><input type="number" id="su-tasks" min="8" max="1024" value="64"></label>
-                  <label class="field"><span>Диск лимит (МБ)</span><input type="number" id="su-disk" min="64" max="65536" value="1024"></label>
-                </div>
-                <label class="chk"><input type="checkbox" id="su-autorestart"><span>Автозапуск и автоперезапуск при падении</span></label>
-                <div><button type="button" class="pill-cta sm" id="su-save"><span>Сохранить Startup</span><span class="arrow">↗</span></button></div>
               </div>
-              <div class="surface-box form-stack">
-                <span class="micro-label">ЗАВИСИМОСТИ PYTHON</span>
-                <p class="sub-note">Окружение: <strong id="su-venv">Системный Python 3</strong></p>
-                <textarea id="su-reqs" class="mono" rows="7" placeholder="aiogram>=3.13,<4&#10;aiohttp>=3.10"></textarea>
-                <div><button type="button" class="pill-cta sm" id="su-install"><span>Установить пакеты</span><span class="arrow">↗</span></button></div>
-                <p class="sub-note">Вывод <code>pip install</code> отображается в разделе <strong>Console</strong>.</p>
+              <div class="grid-4">
+                <label class="field"><span>CPU лимит (%)</span><input type="number" id="su-cpu" min="5" max="400" value="50"></label>
+                <label class="field"><span>RAM лимит (МБ)</span><input type="number" id="su-mem" min="32" max="8192" value="256"></label>
+                <label class="field"><span>Процессов (Tasks)</span><input type="number" id="su-tasks" min="8" max="1024" value="64"></label>
+                <label class="field"><span>Диск лимит (МБ)</span><input type="number" id="su-disk" min="64" max="65536" value="1024"></label>
               </div>
+              <label class="chk"><input type="checkbox" id="su-autorestart"><span>Автозапуск и автоперезапуск при падении</span></label>
             </div>
 
-            <div class="split-2" style="margin-top:16px;">
-              <div class="surface-box form-stack">
-                <div class="box-head">
-                  <span class="micro-label">ДЕПЛОЙ ИЗ GIT</span>
-                  <span class="sub-note mono" id="git-commit">—</span>
+            <div class="surface-box form-stack">
+              <div class="box-head">
+                <div>
+                  <span class="micro-label">ЗАВИСИМОСТИ PYTHON</span>
+                  <p class="sub-note">Окружение: <strong id="su-venv">Системный Python 3</strong> · Вывод <code>pip install</code> смотри в <strong>Console</strong>.</p>
                 </div>
-                <label class="field"><span>Git HTTPS URL</span><input type="url" id="git-url" class="mono" placeholder="https://github.com/user/repo.git"></label>
-                <label class="field"><span>Ветка</span><input type="text" id="git-branch" class="mono" value="main"></label>
-                <label class="field"><span>Webhook URL (HMAC-SHA256)</span><input type="text" id="git-wh-url" class="mono" readonly></label>
-                <div id="git-wh-secret-box" class="alert hidden mono"></div>
+                <button type="button" class="pill-cta sm" id="su-install"><span>Установить пакеты</span><span class="arrow">↗</span></button>
+              </div>
+              <textarea id="su-reqs" class="mono" rows="6" placeholder="aiogram>=3.13,<4&#10;aiohttp>=3.10"></textarea>
+            </div>
+
+            <div class="surface-box form-stack">
+              <div class="box-head">
+                <div>
+                  <span class="micro-label">ДЕПЛОЙ ИЗ GIT</span>
+                  <p class="sub-note mono" id="git-commit">commit: —</p>
+                </div>
                 <div class="inline-actions wrap">
                   <button type="button" class="outline-btn sm" id="git-save">Сохранить Git</button>
                   <button type="button" class="outline-btn sm" id="git-gen-secret">Секрет Webhook</button>
@@ -371,38 +372,49 @@
                   <button type="button" class="outline-btn warn sm" id="git-rollback">Откатить коммит</button>
                 </div>
               </div>
+              <div class="split-2">
+                <label class="field"><span>Git HTTPS URL</span><input type="url" id="git-url" class="mono" placeholder="https://github.com/user/repo.git"></label>
+                <label class="field"><span>Ветка</span><input type="text" id="git-branch" class="mono" value="main"></label>
+              </div>
+              <label class="field"><span>Webhook URL (HMAC-SHA256)</span><input type="text" id="git-wh-url" class="mono" readonly></label>
+              <div id="git-wh-secret-box" class="alert hidden mono"></div>
+            </div>
 
-              <div class="surface-box form-stack">
-                <span class="micro-label">ПЛАНИРОВЩИК ЗАДАЧ</span>
-                <div class="split-2">
-                  <label class="field"><span>Название</span><input type="text" id="tsk-name" placeholder="Ночной рестарт"></label>
-                  <label class="field">
-                    <span>Действие</span>
-                    <select id="tsk-action">
-                      <option value="restart">Перезапуск бота</option>
-                      <option value="script">Запуск .py скрипта</option>
-                    </select>
-                  </label>
+            <div class="surface-box form-stack">
+              <div class="box-head">
+                <div>
+                  <span class="micro-label">ПЛАНИРОВЩИК ЗАДАЧ</span>
+                  <p class="sub-note">Автоматический перезапуск или запуск <code>.py</code> скриптов по интервалу или ежедневно (UTC).</p>
                 </div>
+                <button type="button" class="outline-btn accent sm" id="tsk-add">+ Добавить задачу</button>
+              </div>
+              <div class="grid-3">
+                <label class="field"><span>Название</span><input type="text" id="tsk-name" placeholder="Ночной рестарт"></label>
+                <label class="field">
+                  <span>Действие</span>
+                  <select id="tsk-action">
+                    <option value="restart">Перезапуск бота</option>
+                    <option value="script">Запуск .py скрипта</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Расписание</span>
+                  <select id="tsk-type">
+                    <option value="interval">Интервал (мин)</option>
+                    <option value="daily">Ежедневно (UTC)</option>
+                  </select>
+                </label>
+              </div>
+              <div class="split-2">
                 <label class="field hidden" id="tsk-script-wrap"><span>Скрипт внутри /app</span><input type="text" id="tsk-script" class="mono" placeholder="tasks/cleanup.py"></label>
-                <div class="split-2">
-                  <label class="field">
-                    <span>Расписание</span>
-                    <select id="tsk-type">
-                      <option value="interval">Интервал (мин)</option>
-                      <option value="daily">Ежедневно (UTC)</option>
-                    </select>
-                  </label>
-                  <label class="field" id="tsk-int-wrap"><span>Каждые N минут</span><input type="number" id="tsk-interval" min="1" max="10080" value="60"></label>
-                  <label class="field hidden" id="tsk-time-wrap"><span>Время HH:MM UTC</span><input type="text" id="tsk-time" class="mono" value="03:00"></label>
-                </div>
-                <div><button type="button" class="outline-btn accent sm" id="tsk-add">+ Добавить задачу</button></div>
-                <div class="table-wrap">
-                  <table class="data-table">
-                    <thead><tr><th>Задача</th><th>Тип</th><th>Статус</th><th class="num">✕</th></tr></thead>
-                    <tbody id="tsk-tbody"></tbody>
-                  </table>
-                </div>
+                <label class="field" id="tsk-int-wrap"><span>Каждые N минут</span><input type="number" id="tsk-interval" min="1" max="10080" value="60"></label>
+                <label class="field hidden" id="tsk-time-wrap"><span>Время HH:MM UTC</span><input type="text" id="tsk-time" class="mono" value="03:00"></label>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Задача</th><th>Тип</th><th>Статус</th><th class="num">✕</th></tr></thead>
+                  <tbody id="tsk-tbody"></tbody>
+                </table>
               </div>
             </div>
           </section>
@@ -671,43 +683,54 @@
         <!-- Settings: Security -->
         <section id="setsub-security" class="sub-panel hidden">
           <div id="must-change-banner" class="alert alert-err hidden">Требуется смена временного пароля. После смены файл <code>credentials.txt</code> будет удалён автоматически.</div>
-          <div class="split-2">
-            <form id="pw-form" class="surface-box form-stack">
-              <span class="micro-label">УЧЁТНАЯ ЗАПИСЬ</span>
+          <form id="pw-form" class="surface-box form-stack">
+            <div class="box-head">
+              <div>
+                <span class="micro-label">УЧЁТНАЯ ЗАПИСЬ</span>
+                <p class="sub-note">Смена логина и пароля администратора. При смене пароля прочие сессии завершаются автоматически.</p>
+              </div>
+              <button type="submit" class="pill-cta sm"><span>Обновить доступ</span><span class="arrow">↗</span></button>
+            </div>
+            <div class="split-2">
               <label class="field"><span>Текущий пароль</span><input type="password" id="set-cur" required></label>
               <label class="field"><span>Новый логин</span><input type="text" id="set-user"></label>
               <label class="field"><span>Новый пароль (мин. 8 символов)</span><input type="password" id="set-pw"></label>
               <label class="field"><span>Повтори пароль</span><input type="password" id="set-pw2"></label>
-              <div id="pw-msg" class="alert hidden"></div>
-              <div><button type="submit" class="pill-cta sm"><span>Обновить доступ</span><span class="arrow">↗</span></button></div>
-            </form>
+            </div>
+            <div id="pw-msg" class="alert hidden"></div>
+          </form>
 
-            <div class="surface-box form-stack">
-              <div class="box-head">
+          <div class="surface-box form-stack">
+            <div class="box-head">
+              <div>
                 <span class="micro-label">ДВУХФАКТОРНАЯ ЗАЩИТА (2FA TOTP)</span>
+                <p class="sub-note">Поддерживаются Google Authenticator, Aegis, Bitwarden и другие TOTP-приложения.</p>
+              </div>
+              <div class="inline-actions">
                 <span class="state-chip"><i class="s-dot" id="totp-dot"></i><span id="totp-state">Выкл</span></span>
-              </div>
-              <p class="sub-note">Поддерживаются Google Authenticator, Aegis, Bitwarden и другие TOTP-приложения.</p>
-              <div id="totp-setup-box" class="form-stack hidden">
-                <label class="field"><span>Секрет (Base32)</span><input type="text" id="totp-secret" class="mono" readonly></label>
-                <label class="field"><span>URI (otpauth://)</span><input type="text" id="totp-uri" class="mono" readonly></label>
-                <label class="field"><span>Подтвердите 6-значным кодом</span><input type="text" id="totp-code" class="mono" placeholder="123456"></label>
-                <div><button type="button" class="pill-cta sm" id="btn-2fa-enable"><span>Включить 2FA</span><span class="arrow">↗</span></button></div>
-              </div>
-              <div id="totp-backup-box" class="form-stack hidden">
-                <span class="micro-label">РЕЗЕРВНЫЕ КОДЫ (СОХРАНИТЕ СЕЙЧАС)</span>
-                <pre id="totp-backup-codes" class="console mono" style="min-height:90px;"></pre>
-              </div>
-              <div id="totp-disable-box" class="form-stack hidden">
-                <label class="field"><span>Текущий пароль</span><input type="password" id="totp-dis-pw"></label>
-                <label class="field"><span>Код 2FA или резервный код</span><input type="text" id="totp-dis-code" class="mono"></label>
-                <div><button type="button" class="outline-btn danger sm" id="btn-2fa-disable">Отключить 2FA</button></div>
-              </div>
-              <div class="inline-actions wrap">
                 <button type="button" class="outline-btn accent sm" id="btn-2fa-setup">Настроить 2FA</button>
               </div>
-              <div id="totp-msg" class="alert hidden"></div>
             </div>
+            <div id="totp-setup-box" class="form-stack hidden">
+              <div class="split-2">
+                <label class="field"><span>Секрет (Base32)</span><input type="text" id="totp-secret" class="mono" readonly></label>
+                <label class="field"><span>Подтвердите 6-значным кодом</span><input type="text" id="totp-code" class="mono" placeholder="123456"></label>
+              </div>
+              <label class="field"><span>URI (otpauth://)</span><input type="text" id="totp-uri" class="mono" readonly></label>
+              <div><button type="button" class="pill-cta sm" id="btn-2fa-enable"><span>Включить 2FA</span><span class="arrow">↗</span></button></div>
+            </div>
+            <div id="totp-backup-box" class="form-stack hidden">
+              <span class="micro-label">РЕЗЕРВНЫЕ КОДЫ (СОХРАНИТЕ СЕЙЧАС)</span>
+              <pre id="totp-backup-codes" class="console mono" style="min-height:90px;"></pre>
+            </div>
+            <div id="totp-disable-box" class="form-stack hidden">
+              <div class="split-2">
+                <label class="field"><span>Текущий пароль</span><input type="password" id="totp-dis-pw"></label>
+                <label class="field"><span>Код 2FA или резервный код</span><input type="text" id="totp-dis-code" class="mono"></label>
+              </div>
+              <div><button type="button" class="outline-btn danger sm" id="btn-2fa-disable">Отключить 2FA</button></div>
+            </div>
+            <div id="totp-msg" class="alert hidden"></div>
           </div>
 
           <div class="surface-box">
@@ -802,17 +825,41 @@
         <!-- Settings: Notifications -->
         <section id="setsub-notifications" class="sub-panel hidden">
           <div class="surface-box form-stack">
-            <span class="micro-label">УВЕДОМЛЕНИЯ (TELEGRAM И DISCORD)</span>
-            <div class="split-2">
-              <div class="form-stack">
-                <label class="chk"><input type="checkbox" id="nt-tg-on"><span>Включить Telegram</span></label>
-                <label class="field"><span>Bot Token</span><input type="password" id="nt-tg-tok" class="mono" placeholder="Оставьте пустым, чтобы сохранить текущий"></label>
-                <label class="field"><span>Chat ID</span><input type="text" id="nt-tg-chat" class="mono" placeholder="123456789"></label>
+            <div class="box-head">
+              <div>
+                <span class="micro-label">TELEGRAM</span>
+                <p class="sub-note">Уведомления через Bot API (токен бота и ваш Chat ID).</p>
               </div>
-              <div class="form-stack">
-                <label class="chk"><input type="checkbox" id="nt-dc-on"><span>Включить Discord Webhook</span></label>
-                <label class="field"><span>Webhook URL (https://discord.com/api/webhooks/...)</span><input type="password" id="nt-dc-url" class="mono" placeholder="Оставьте пустым, чтобы сохранить текущий"></label>
-                <label class="field"><span>Порог заполнения диска (%)</span><input type="number" id="nt-disk-thr" min="50" max="99" value="90"></label>
+              <span class="state-chip"><i class="s-dot" id="nt-tg-dot"></i><span id="nt-tg-state">Выкл</span></span>
+            </div>
+            <label class="chk"><input type="checkbox" id="nt-tg-on"><span>Включить уведомления в Telegram</span></label>
+            <div class="split-2">
+              <label class="field"><span>Bot Token</span><input type="password" id="nt-tg-tok" class="mono" placeholder="Оставьте пустым, чтобы сохранить текущий"></label>
+              <label class="field"><span>Chat ID</span><input type="text" id="nt-tg-chat" class="mono" placeholder="123456789"></label>
+            </div>
+          </div>
+
+          <div class="surface-box form-stack">
+            <div class="box-head">
+              <div>
+                <span class="micro-label">DISCORD WEBHOOK</span>
+                <p class="sub-note">Настройки канала → Интеграции → Вебхуки (ссылка <code>https://discord.com/api/webhooks/...</code>).</p>
+              </div>
+              <span class="state-chip"><i class="s-dot" id="nt-dc-dot"></i><span id="nt-dc-state">Выкл</span></span>
+            </div>
+            <label class="chk"><input type="checkbox" id="nt-dc-on"><span>Включить уведомления в Discord</span></label>
+            <label class="field"><span>Webhook URL</span><input type="password" id="nt-dc-url" class="mono" placeholder="https://discord.com/api/webhooks/..."></label>
+          </div>
+
+          <div class="surface-box form-stack">
+            <div class="box-head">
+              <div>
+                <span class="micro-label">СОБЫТИЯ И ПРОВЕРКА</span>
+                <p class="sub-note">Выберите события для алертов. Можно проверить отправку сразу, даже до сохранения.</p>
+              </div>
+              <div class="inline-actions wrap">
+                <button type="button" class="outline-btn accent sm" id="btn-nt-test">Отправить тест</button>
+                <button type="button" class="pill-cta sm" id="btn-nt-save"><span>Сохранить</span><span class="arrow">↗</span></button>
               </div>
             </div>
             <div class="inline-actions wrap">
@@ -820,11 +867,8 @@
               <label class="chk"><input type="checkbox" id="nt-on-disk" checked><span>Мало места на диске</span></label>
               <label class="chk"><input type="checkbox" id="nt-on-upd" checked><span>Доступно обновление</span></label>
             </div>
+            <label class="field" style="max-width:260px;"><span>Порог заполнения диска (%)</span><input type="number" id="nt-disk-thr" min="50" max="99" value="90"></label>
             <div id="nt-msg" class="alert hidden"></div>
-            <div class="inline-actions wrap">
-              <button type="button" class="pill-cta sm" id="btn-nt-save"><span>Сохранить уведомления</span><span class="arrow">↗</span></button>
-              <button type="button" class="outline-btn accent sm" id="btn-nt-test">Отправить тест</button>
-            </div>
           </div>
         </section>
 
@@ -832,31 +876,39 @@
         <section id="setsub-backups" class="sub-panel hidden">
           <div class="surface-box form-stack">
             <div class="box-head">
-              <span class="micro-label">РЕЗЕРВНЫЕ КОПИИ И S3</span>
-              <button type="button" class="outline-btn accent sm" id="btn-bk-now">Создать бэкап сейчас</button>
+              <div>
+                <span class="micro-label">АВТОМАТИЧЕСКИЕ РЕЗЕРВНЫЕ КОПИИ</span>
+                <p class="sub-note">WAL-safe снимок <code>panel.db</code> и файлы ботов без <code>venv</code>.</p>
+              </div>
+              <div class="inline-actions wrap">
+                <span class="state-chip"><i class="s-dot" id="bk-dot"></i><span id="bk-state">Вручную</span></span>
+                <button type="button" class="outline-btn accent sm" id="btn-bk-now">Создать копию</button>
+                <button type="button" class="pill-cta sm" id="btn-bk-save"><span>Сохранить</span><span class="arrow">↗</span></button>
+              </div>
             </div>
+            <label class="chk"><input type="checkbox" id="bk-on"><span>Автоматические бэкапы по расписанию</span></label>
             <div class="split-2">
-              <div class="form-stack">
-                <label class="chk"><input type="checkbox" id="bk-on"><span>Автоматические бэкапы по расписанию</span></label>
-                <label class="field"><span>Интервал (часов)</span><input type="number" id="bk-interval" min="1" max="168" value="24"></label>
-                <label class="field"><span>Хранить последних копий</span><input type="number" id="bk-keep" min="1" max="100" value="7"></label>
-              </div>
-              <div class="form-stack">
-                <label class="chk"><input type="checkbox" id="s3-on"><span>Выгружать в S3-совместимое хранилище</span></label>
-                <label class="field"><span>S3 Endpoint URL</span><input type="url" id="s3-endpoint" class="mono" placeholder="https://s3.example.com"></label>
-                <div class="split-2">
-                  <label class="field"><span>Region</span><input type="text" id="s3-region" class="mono" value="us-east-1"></label>
-                  <label class="field"><span>Bucket</span><input type="text" id="s3-bucket" class="mono" placeholder="botdactyl-backups"></label>
-                </div>
-                <label class="field"><span>Префикс</span><input type="text" id="s3-prefix" class="mono" value="botdactyl/"></label>
-                <div class="split-2">
-                  <label class="field"><span>Access Key</span><input type="text" id="s3-ak" class="mono"></label>
-                  <label class="field"><span>Secret Key</span><input type="password" id="s3-sk" class="mono" placeholder="Оставьте пустым, чтобы сохранить"></label>
-                </div>
-              </div>
+              <label class="field"><span>Интервал (часов)</span><input type="number" id="bk-interval" min="1" max="168" value="24"></label>
+              <label class="field"><span>Хранить последних копий</span><input type="number" id="bk-keep" min="1" max="100" value="7"></label>
+            </div>
+          </div>
+
+          <div class="surface-box form-stack">
+            <span class="micro-label">ВЫГРУЗКА В S3-СОВМЕСТИМОЕ ХРАНИЛИЩЕ</span>
+            <label class="chk"><input type="checkbox" id="s3-on"><span>Выгружать копии в S3 (AWS, R2, MinIO, Yandex, Selectel)</span></label>
+            <div class="split-2">
+              <label class="field"><span>S3 Endpoint URL</span><input type="url" id="s3-endpoint" class="mono" placeholder="https://s3.example.com"></label>
+              <label class="field"><span>Префикс</span><input type="text" id="s3-prefix" class="mono" value="botdactyl/"></label>
+              <label class="field"><span>Region</span><input type="text" id="s3-region" class="mono" value="us-east-1"></label>
+              <label class="field"><span>Bucket</span><input type="text" id="s3-bucket" class="mono" placeholder="botdactyl-backups"></label>
+              <label class="field"><span>Access Key</span><input type="text" id="s3-ak" class="mono"></label>
+              <label class="field"><span>Secret Key</span><input type="password" id="s3-sk" class="mono" placeholder="Оставьте пустым, чтобы сохранить"></label>
             </div>
             <div id="bk-msg" class="alert hidden"></div>
-            <div><button type="button" class="pill-cta sm" id="btn-bk-save"><span>Сохранить параметры бэкапов</span><span class="arrow">↗</span></button></div>
+          </div>
+
+          <div class="surface-box">
+            <div class="box-head"><span class="micro-label">СПИСОК РЕЗЕРВНЫХ КОПИЙ</span></div>
             <div class="table-wrap">
               <table class="data-table">
                 <thead><tr><th>Дата</th><th>Тип</th><th>Размер</th><th>Статус / S3</th><th class="num">Действия</th></tr></thead>

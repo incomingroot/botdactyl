@@ -51,18 +51,29 @@ def send_discord(webhook_url: str, text: str, timeout: int = 10) -> tuple[bool, 
         return False, str(err)
     if not clean:
         return False, "Не указан Discord webhook URL"
-    payload = json.dumps({"content": text[:1900]}).encode("utf-8")
+    payload = json.dumps({"content": text[:1900], "allowed_mentions": {"parse": []}}).encode("utf-8")
     req = urllib.request.Request(
         clean,
         data=payload,
-        headers={"Content-Type": "application/json", "User-Agent": "BotDactyl/1.0"},
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "Mozilla/5.0 (compatible; BotDactyl/1.0; +https://github.com/incomingroot/botdactyl)",
+        },
         method="POST",
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return 200 <= resp.status < 300, f"HTTP {resp.status}"
     except urllib.error.HTTPError as err:
-        return False, f"Discord HTTP {err.code}"
+        detail = ""
+        try:
+            raw = err.read(300).decode("utf-8", errors="replace").strip()
+            if raw:
+                detail = f" ({raw[:120]})"
+        except Exception:
+            pass
+        return False, f"Discord HTTP {err.code}{detail}"
     except Exception as err:
         return False, f"Discord error: {err}"
 
@@ -122,12 +133,37 @@ class NotificationManager:
     def dispatch_now(self, text: str) -> dict[str, dict[str, Any]]:
         cfg = self.get_config(masked=False)
         results: dict[str, dict[str, Any]] = {}
-        if cfg["tg_enabled"] and cfg["tg_bot_token"] and cfg["tg_chat_id"]:
-            ok, msg = send_telegram(cfg["tg_bot_token"], cfg["tg_chat_id"], text)
+        if cfg["tg_enabled"]:
+            if cfg["tg_bot_token"] and cfg["tg_chat_id"]:
+                ok, msg = send_telegram(cfg["tg_bot_token"], cfg["tg_chat_id"], text)
+                results["telegram"] = {"ok": ok, "message": msg}
+            else:
+                results["telegram"] = {"ok": False, "message": "Не указан токен или Chat ID"}
+        if cfg["discord_enabled"]:
+            if cfg["discord_webhook"]:
+                ok, msg = send_discord(cfg["discord_webhook"], text)
+                results["discord"] = {"ok": ok, "message": msg}
+            else:
+                results["discord"] = {"ok": False, "message": "Не указан Discord webhook URL"}
+        return results
+
+    def test_dispatch(self, text: str, overrides: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+        ov = overrides or {}
+        cfg = self.get_config(masked=False)
+        tg_on = bool(ov["tg_enabled"]) if "tg_enabled" in ov else cfg["tg_enabled"]
+        tg_tok = str(ov.get("tg_bot_token") or "").strip() or cfg["tg_bot_token"]
+        tg_cid = str(ov.get("tg_chat_id") or "").strip() or cfg["tg_chat_id"]
+        dc_on = bool(ov["discord_enabled"]) if "discord_enabled" in ov else cfg["discord_enabled"]
+        dc_wh = str(ov.get("discord_webhook") or "").strip() or cfg["discord_webhook"]
+        results: dict[str, dict[str, Any]] = {}
+        if tg_on:
+            ok, msg = send_telegram(tg_tok, tg_cid, text)
             results["telegram"] = {"ok": ok, "message": msg}
-        if cfg["discord_enabled"] and cfg["discord_webhook"]:
-            ok, msg = send_discord(cfg["discord_webhook"], text)
+        if dc_on:
+            ok, msg = send_discord(dc_wh, text)
             results["discord"] = {"ok": ok, "message": msg}
+        if not results:
+            results["info"] = {"ok": False, "message": "Включите хотя бы один канал (Telegram или Discord)"}
         return results
 
     def notify(self, event_type: str, dedup_key: str, text: str, async_send: bool = True) -> bool:

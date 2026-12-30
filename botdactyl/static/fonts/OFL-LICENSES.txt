@@ -8,4 +8,8 @@ BotDactyl bundles self-hosted SIL Open Font License 1.1 variable fonts:
   Based on JetBrains Mono (https://github.com/JetBrains/JetBrainsMono),
   Copyright (c) JetBrains s.r.o., licensed under the SIL Open Font License, Version 1.1.
 
+- BotDactyl Small (`botdactyl-small-cyr.woff2`, `botdactyl-small-lat.woff2`):
+  Based on Golos Text (https://github.com/googlefonts/golos-text),
+  Copyright (c) ParaType Ltd, licensed under the SIL Open Font License, Version 1.1.
+
 Full text of SIL OFL 1.1: https://openfontlicense.org/open-font-license-official-text/

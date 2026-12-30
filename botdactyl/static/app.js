@@ -3,19 +3,34 @@
   const $ = (id) => document.getElementById(id);
   const state = { csrf: "", tab: "servers", hist: [], dbHist: [], range: 120, dbRange: "", procSort: "cpu", svcFilter: "all", portScope: "all", portQuery: "", paused: false, sse: null, latest: null, toastTimer: null, charts: {}, chartHover: {}, role: "admin", version: "", theme: "dark" };
 
-  function applyTheme(theme) {
-    state.theme = theme === "light" ? "light" : "dark";
-    if (state.theme === "light") document.documentElement.setAttribute("data-theme", "light");
-    else document.documentElement.removeAttribute("data-theme");
-    try { localStorage.setItem("bd_theme", state.theme); } catch {}
-    const icon = $("theme-icon");
-    const lbl = $("theme-label");
-    if (icon) icon.textContent = state.theme === "light" ? "☾" : "☀";
-    if (lbl) lbl.textContent = state.theme === "light" ? "Тёмная тема" : "Светлая тема";
-    if (state.tab === "vps") setTimeout(drawCharts, 10);
-    if (window.BD && typeof window.BD.onThemeChange === "function") window.BD.onThemeChange(state.theme);
+  let themeAnimTimer = null;
+  function applyTheme(theme, animate = false) {
+    const next = theme === "light" ? "light" : "dark";
+    const doSwap = () => {
+      state.theme = next;
+      if (state.theme === "light") document.documentElement.setAttribute("data-theme", "light");
+      else document.documentElement.removeAttribute("data-theme");
+      try { localStorage.setItem("bd_theme", state.theme); } catch {}
+      const icon = $("theme-icon");
+      const lbl = $("theme-label");
+      if (icon) icon.textContent = state.theme === "light" ? "☾" : "☀";
+      if (lbl) lbl.textContent = state.theme === "light" ? "Тёмная тема" : "Светлая тема";
+      const bt = $("btn-theme");
+      if (bt) bt.title = state.theme === "light" ? "Тёмная тема (Alt+T)" : "Светлая тема (Alt+T)";
+      if (state.tab === "vps") setTimeout(drawCharts, 20);
+      if (window.BD && typeof window.BD.onThemeChange === "function") window.BD.onThemeChange(state.theme);
+    };
+    if (!animate) { doSwap(); return; }
+    document.documentElement.classList.add("theme-anim");
+    clearTimeout(themeAnimTimer);
+    themeAnimTimer = setTimeout(() => document.documentElement.classList.remove("theme-anim"), 520);
+    if (typeof document.startViewTransition === "function" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      document.startViewTransition(doSwap);
+    } else {
+      doSwap();
+    }
   }
-  applyTheme((() => { try { return localStorage.getItem("bd_theme") || "dark"; } catch { return "dark"; } })());
+  applyTheme((() => { try { return localStorage.getItem("bd_theme") || "dark"; } catch { return "dark"; } })(), false);
 
   function el(tag, cls, txt) {
     const n = document.createElement(tag);
@@ -166,6 +181,11 @@
     $("set-user").value = user;
     if ($("users-rbac-box")) $("users-rbac-box").classList.toggle("hidden", state.role !== "admin");
     initCharts();
+    api("/api/settings/general").then((g) => {
+      const pn = g.panel_name || "BotDactyl";
+      document.title = pn;
+      if ($("side-brand")) $("side-brand").textContent = pn.toUpperCase();
+    }).catch(() => {});
     if (state.mustChangePw) {
       switchTab("settings");
       openSettingsSub("security");
@@ -247,6 +267,14 @@
       $("nt-dc-on").checked = Boolean(c.discord_enabled);
       $("nt-dc-url").value = "";
       $("nt-dc-url").placeholder = c.discord_has_webhook ? "Сохранён (оставьте пустым чтобы не менять)" : "https://discord.com/api/webhooks/...";
+      if ($("nt-tg-dot")) {
+        $("nt-tg-dot").className = `s-dot ${c.tg_enabled && c.tg_has_token && c.tg_chat_id ? "ok" : c.tg_enabled ? "warn" : ""}`;
+        $("nt-tg-state").textContent = c.tg_enabled ? (c.tg_has_token && c.tg_chat_id ? "Активен" : "Не настроен") : "Выкл";
+      }
+      if ($("nt-dc-dot")) {
+        $("nt-dc-dot").className = `s-dot ${c.discord_enabled && c.discord_has_webhook ? "ok" : c.discord_enabled ? "warn" : ""}`;
+        $("nt-dc-state").textContent = c.discord_enabled ? (c.discord_has_webhook ? "Активен" : "Не настроен") : "Выкл";
+      }
       $("nt-disk-thr").value = c.low_disk_threshold_pct || 90;
       $("nt-on-crash").checked = Boolean(c.notify_on_crash);
       $("nt-on-disk").checked = Boolean(c.notify_on_low_disk);
@@ -259,6 +287,10 @@
     try {
       const c = await api("/api/settings/backups");
       $("bk-on").checked = Boolean(c.backup_enabled);
+      if ($("bk-dot")) {
+        $("bk-dot").className = `s-dot ${c.backup_enabled ? "ok" : ""}`;
+        $("bk-state").textContent = c.backup_enabled ? `Авто · каждые ${c.backup_interval_hours || 24} ч` : "Вручную";
+      }
       $("bk-interval").value = c.backup_interval_hours || 24;
       $("bk-keep").value = c.backup_retention_count || 7;
       $("s3-on").checked = Boolean(c.s3_enabled);
@@ -871,8 +903,8 @@
   };
   $("btn-logout").onclick = async () => { try { await api("/api/auth/logout", { method: "POST", json: {} }); } catch {} showLogin(); };
   $("mobile-menu-btn").onclick = () => document.querySelector(".sidebar").classList.toggle("open");
-  if ($("btn-theme")) $("btn-theme").onclick = () => applyTheme(state.theme === "light" ? "dark" : "light");
-  if ($("mobile-theme-btn")) $("mobile-theme-btn").onclick = () => applyTheme(state.theme === "light" ? "dark" : "light");
+  if ($("btn-theme")) $("btn-theme").onclick = () => applyTheme(state.theme === "light" ? "dark" : "light", true);
+  if ($("mobile-theme-btn")) $("mobile-theme-btn").onclick = () => applyTheme(state.theme === "light" ? "dark" : "light", true);
   if ($("upd-log-toggle")) $("upd-log-toggle").onclick = () => {
     const logEl = $("upd-log");
     const hide = !logEl.classList.contains("hidden");
@@ -949,6 +981,7 @@
       { label: "Настройки → Система и обновления", meta: `v${state.version || "—"}`, run: () => { switchTab("settings"); openSettingsSub("system"); } },
       { label: "Создать новый сервер / бот", meta: "Действие", run: () => window.BD.openCreateModal && window.BD.openCreateModal() },
       { label: "Проверить обновления из GitHub", meta: "Система", run: () => { switchTab("settings"); openSettingsSub("system"); $("btn-check-updates").click(); } },
+      { label: "Переключить тему (Светлая / Тёмная)", meta: "Alt+T", run: () => applyTheme(state.theme === "light" ? "dark" : "light", true) },
       { label: "Обновить метрики VPS", meta: "VPS", run: () => { switchTab("vps"); $("vps-refresh").click(); } },
     ];
     for (const bot of (window.BD.getInstances ? window.BD.getInstances() : [])) {
@@ -985,6 +1018,7 @@
   };
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("cmdk-modal").classList.contains("hidden") ? openCmdk() : closeCmdk(); }
+    else if (e.altKey && e.key.toLowerCase() === "t") { e.preventDefault(); applyTheme(state.theme === "light" ? "dark" : "light", true); }
     else if (e.key === "Escape" && !$("cmdk-modal").classList.contains("hidden")) closeCmdk();
   });
   $("pw-form").onsubmit = async (e) => {
@@ -1088,12 +1122,29 @@
   };
   $("btn-nt-test").onclick = async () => {
     const m = $("nt-msg"); m.classList.add("hidden");
+    const btn = $("btn-nt-test"); btn.disabled = true;
     try {
-      const r = await api("/api/settings/notifications/test", { method: "POST", json: {} });
-      m.className = "alert alert-ok";
-      m.textContent = JSON.stringify(r.results || {});
+      const r = await api("/api/settings/notifications/test", {
+        method: "POST",
+        json: {
+          tg_enabled: $("nt-tg-on").checked,
+          tg_bot_token: $("nt-tg-tok").value.trim(),
+          tg_chat_id: $("nt-tg-chat").value.trim(),
+          discord_enabled: $("nt-dc-on").checked,
+          discord_webhook: $("nt-dc-url").value.trim(),
+        },
+      });
+      const res = r.results || {};
+      const lines = Object.entries(res).map(([ch, info]) => {
+        const label = ch === "telegram" ? "Telegram" : ch === "discord" ? "Discord" : "Каналы";
+        return `${label}: ${info.ok ? "✓ доставлено" : "✗ ошибка"} (${info.message || "—"})`;
+      });
+      const allOk = Object.values(res).length > 0 && Object.values(res).every((x) => x.ok);
+      m.className = `alert ${allOk ? "alert-ok" : "alert-err"}`;
+      m.textContent = lines.join(" · ") || "Нет активных каналов";
       m.classList.remove("hidden");
     } catch (e) { m.className = "alert alert-err"; m.textContent = e.message; m.classList.remove("hidden"); }
+    finally { btn.disabled = false; }
   };
   $("btn-bk-save").onclick = async () => {
     const m = $("bk-msg"); m.classList.add("hidden");
@@ -1143,6 +1194,7 @@
         },
       });
       document.title = r.panel_name || "BotDactyl";
+      if ($("side-brand")) $("side-brand").textContent = (r.panel_name || "BotDactyl").toUpperCase();
       m.className = "alert alert-ok";
       m.textContent = "Общие настройки сохранены";
       m.classList.remove("hidden");
