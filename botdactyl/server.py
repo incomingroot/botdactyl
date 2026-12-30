@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from instance_manager import InstanceManager, MAX_UPLOAD_BYTES
 from panel_db import DATA_DIR, PanelDB, RateLimiter, SESSION_TTL_SECONDS
+from updater import check_github_release, get_configured_repo, read_current_version
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -671,7 +672,44 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/instances":
             self._json({"instances": mgr.list_instances(), "summary": mgr.get_summary()})
         elif path == "/api/settings/summary":
-            self._json({"username": s["username"], "sessions_active": panel_db.count_sessions(), "domain": PUBLIC_DOMAIN, "ipv4": PUBLIC_IP_HINT, "data_dir": str(DATA_DIR), "summary": mgr.get_summary()})
+            self._json({
+                "username": s["username"],
+                "sessions_active": panel_db.count_sessions(),
+                "domain": PUBLIC_DOMAIN,
+                "ipv4": PUBLIC_IP_HINT,
+                "data_dir": str(DATA_DIR),
+                "summary": mgr.get_summary(),
+                "version": read_current_version(BASE_DIR),
+                "repo": get_configured_repo(),
+            })
+        elif path == "/api/settings/general":
+            cfg = panel_db.get_settings(["panel_name", "language", "timezone"])
+            self._json({
+                "panel_name": cfg.get("panel_name") or "BotDactyl",
+                "language": cfg.get("language") or "ru",
+                "timezone": cfg.get("timezone") or "UTC",
+            })
+        elif path == "/api/settings/system":
+            cache_raw = panel_db.get_setting("update_cache_json", "")
+            last_check = None
+            if cache_raw:
+                try:
+                    last_check = json.loads(cache_raw)
+                    last_check.pop("etag", None)
+                except json.JSONDecodeError:
+                    last_check = None
+            self._json({
+                "version": read_current_version(BASE_DIR),
+                "repo": get_configured_repo(),
+                "hostname": socket.gethostname(),
+                "os": parse_os_release().get("PRETTY_NAME", platform.platform()),
+                "kernel": f"{platform.system()} {platform.release()}",
+                "arch": platform.machine(),
+                "python_version": platform.python_version(),
+                "domain": PUBLIC_DOMAIN,
+                "ipv4": PUBLIC_IP_HINT,
+                "last_check": last_check,
+            })
         else:
             m = re.fullmatch(r"/api/instances/([a-z0-9]+)", path)
             if m:
@@ -738,6 +776,25 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError(msg)
                 return {"ok": True, "message": msg}
             self._exec(act); return
+        if path == "/api/settings/system/check-updates":
+            def act():
+                cur_ver = read_current_version(BASE_DIR)
+                repo = get_configured_repo()
+                prev_raw = panel_db.get_setting("update_cache_json", "")
+                prev = None
+                etag = panel_db.get_setting("update_etag", "")
+                if prev_raw:
+                    try:
+                        prev = json.loads(prev_raw)
+                    except json.JSONDecodeError:
+                        prev = None
+                res = check_github_release(cur_ver, repo, cached_etag=etag, cached_payload=prev)
+                new_etag = str(res.pop("etag", "") or "")
+                if new_etag:
+                    panel_db.set_setting("update_etag", new_etag)
+                panel_db.set_setting("update_cache_json", json.dumps(res, ensure_ascii=False))
+                return res
+            self._exec(act); return
         if path == "/api/instances":
             self._exec(lambda: mgr.create_instance(self._read_json())); return
 
@@ -769,6 +826,21 @@ class Handler(BaseHTTPRequestHandler):
         if not self._auth(csrf=True):
             return
         path = urlparse(self.path).path
+        if path == "/api/settings/general":
+            def act():
+                b = self._read_json()
+                name = str(b.get("panel_name", "BotDactyl")).strip()[:48] or "BotDactyl"
+                lang = str(b.get("language", "ru")).strip()
+                if lang not in ("ru", "en"):
+                    raise ValueError("Поддерживаются языки: ru, en")
+                tz = str(b.get("timezone", "UTC")).strip()[:64] or "UTC"
+                if not re.match(r"^[A-Za-z0-9_+\-/]+$", tz):
+                    raise ValueError("Некорректный часовой пояс")
+                panel_db.set_setting("panel_name", name)
+                panel_db.set_setting("language", lang)
+                panel_db.set_setting("timezone", tz)
+                return {"panel_name": name, "language": lang, "timezone": tz}
+            self._exec(act); return
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)/file", path)
         if m:
             self._exec(lambda: (b := self._read_json(), mgr.write_file(m.group(1), str(b.get("path", "")), str(b.get("content", ""))))[1]); return

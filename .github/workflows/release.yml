@@ -1,0 +1,52 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify tag matches VERSION file
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          EXPECTED="v$(tr -d '[:space:]' < VERSION)"
+          if [ "$TAG" != "$EXPECTED" ]; then
+            echo "Tag $TAG does not match VERSION file ($EXPECTED)" >&2
+            exit 1
+          fi
+
+      - name: Build release archive and SHA256SUMS
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist
+          ARCHIVE="botdactyl-${TAG}.tar.gz"
+          tar -czf "dist/${ARCHIVE}" \
+            --exclude='__pycache__' \
+            --exclude='*.pyc' \
+            --exclude='.git' \
+            --transform "s|^|botdactyl-${TAG}/|" \
+            VERSION LICENSE README.md CHANGELOG.md install.sh uninstall.sh botdactyl
+          (cd dist && sha256sum "${ARCHIVE}" > SHA256SUMS)
+          ls -lh dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" \
+            "dist/botdactyl-${TAG}.tar.gz" \
+            "dist/SHA256SUMS" \
+            --title "BotDactyl ${TAG}" \
+            --generate-notes

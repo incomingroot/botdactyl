@@ -149,14 +149,80 @@
 
   async function loadSettings() {
     try {
-      const s = await api("/api/settings/summary");
+      const [s, g, sys] = await Promise.all([
+        api("/api/settings/summary"),
+        api("/api/settings/general"),
+        api("/api/settings/system"),
+      ]);
       $("inf-user").textContent = s.username;
       $("inf-sess").textContent = String(s.sessions_active);
       $("inf-dom").textContent = s.domain;
       $("inf-ip").textContent = s.ipv4;
       $("inf-disk").textContent = fmtBytes(s.summary.disk_bytes, 1);
       $("inf-dir").textContent = s.data_dir;
+
+      $("gen-name").value = g.panel_name || "BotDactyl";
+      $("gen-lang").value = g.language || "ru";
+      $("gen-tz").value = g.timezone || "UTC";
+
+      $("sys-repo").textContent = sys.repo || "—";
+      $("sys-cur-ver").textContent = `v${sys.version || "0.0.0"}`;
+      $("upd-cur").textContent = `v${sys.version || "0.0.0"}`;
+      $("sys-host").textContent = sys.hostname || "—";
+      $("sys-os").textContent = sys.os || "—";
+      $("sys-kernel").textContent = sys.kernel || "—";
+      $("sys-arch").textContent = sys.arch || "—";
+      $("sys-python").textContent = sys.python_version || "—";
+      $("sys-domain").textContent = sys.domain || "—";
+      renderUpdateState(sys.last_check || null);
     } catch {}
+  }
+
+  function renderUpdateState(res) {
+    const box = $("upd-status-box");
+    const notesWrap = $("upd-notes-wrap");
+    const notes = $("upd-notes");
+    const notesTitle = $("upd-notes-title");
+    const installBtn = $("btn-install-update");
+    const dot = $("upd-dot");
+    installBtn.classList.add("hidden");
+    notesWrap.classList.add("hidden");
+
+    if (!res) {
+      $("upd-checked").textContent = "Ещё не выполнялась";
+      box.classList.add("hidden");
+      dot.className = "s-dot";
+      return;
+    }
+    $("upd-checked").textContent = res.checked_at ? new Date(res.checked_at * 1000).toLocaleString("ru-RU") : "—";
+    box.classList.remove("hidden");
+    if (res.status === "update_available") {
+      box.className = "alert alert-ok";
+      box.textContent = res.message || `Доступна новая версия v${res.latest_version}`;
+      dot.className = "s-dot warn";
+      notesTitle.textContent = `ИЗМЕНЕНИЯ В V${res.latest_version}`;
+      // Strictly escaped plain text via textContent
+      notes.textContent = res.notes || "Описание релиза не указано.";
+      notesWrap.classList.remove("hidden");
+      installBtn.classList.remove("hidden");
+      installBtn.dataset.version = res.latest_version || "";
+    } else if (res.status === "up_to_date") {
+      box.className = "alert alert-ok";
+      box.textContent = res.message || "Установлена последняя версия";
+      dot.className = "s-dot ok";
+    } else if (res.status === "no_releases") {
+      box.className = "alert";
+      box.style.borderColor = "rgba(255,255,255,0.14)";
+      box.style.color = "var(--text-2)";
+      box.textContent = res.message || "Опубликованных релизов нет";
+      dot.className = "s-dot";
+    } else {
+      box.className = "alert alert-err";
+      box.style.borderColor = "";
+      box.style.color = "";
+      box.textContent = res.message || "Не удалось проверить обновления";
+      dot.className = "s-dot err";
+    }
   }
 
   function renderVps(d) {
@@ -347,6 +413,61 @@
       m.className = "alert alert-ok"; m.textContent = r.message; m.classList.remove("hidden");
       $("set-cur").value = $("set-pw").value = $("set-pw2").value = ""; loadSettings();
     } catch (err) { m.className = "alert alert-err"; m.textContent = err.message; m.classList.remove("hidden"); }
+  };
+
+  $("settings-subnav").addEventListener("click", (e) => {
+    const b = e.target.closest(".it-btn");
+    if (!b) return;
+    const target = b.dataset.setsub;
+    for (const x of $("settings-subnav").querySelectorAll(".it-btn")) x.classList.toggle("active", x === b);
+    for (const k of ["general", "security", "notifications", "backups", "system"]) {
+      $(`setsub-${k}`).classList.toggle("hidden", k !== target);
+    }
+  });
+
+  $("general-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const m = $("gen-msg"); m.classList.add("hidden");
+    try {
+      const r = await api("/api/settings/general", {
+        method: "PUT",
+        json: {
+          panel_name: $("gen-name").value.trim(),
+          language: $("gen-lang").value,
+          timezone: $("gen-tz").value,
+        },
+      });
+      document.title = r.panel_name || "BotDactyl";
+      m.className = "alert alert-ok";
+      m.textContent = "Общие настройки сохранены";
+      m.classList.remove("hidden");
+    } catch (err) {
+      m.className = "alert alert-err";
+      m.textContent = err.message;
+      m.classList.remove("hidden");
+    }
+  };
+
+  $("btn-check-updates").onclick = async () => {
+    const btn = $("btn-check-updates");
+    btn.disabled = true;
+    const prevText = btn.textContent;
+    btn.textContent = "Проверяю…";
+    try {
+      const res = await api("/api/settings/system/check-updates", { method: "POST", json: {} });
+      renderUpdateState(res);
+    } catch (err) {
+      renderUpdateState({ status: "error", message: err.message, checked_at: Date.now() / 1000 });
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  };
+
+  $("btn-install-update").onclick = () => {
+    const v = $("btn-install-update").dataset.version || "";
+    if (!confirm(`Установить обновление v${v}? Будет создана резервная копия базы и произведён перезапуск панели.`)) return;
+    toast("Безопасная установка обновлений подключается на этапе 2");
   };
   window.addEventListener("resize", () => { if (state.tab === "vps") drawCharts(); });
 

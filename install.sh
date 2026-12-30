@@ -161,11 +161,25 @@ fi
 
 rm -rf "${INSTALL_DIR:?}"/*
 cp -r "$SRC_APP"/* "$INSTALL_DIR"/
+if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/VERSION" ]; then
+  cp "$SCRIPT_DIR/VERSION" "$INSTALL_DIR/VERSION"
+elif [ -n "$TMP_SRC" ]; then
+  VER_FILE="$(find "$TMP_SRC" -maxdepth 2 -type f -name VERSION | head -n1 || true)"
+  [ -n "$VER_FILE" ] && cp "$VER_FILE" "$INSTALL_DIR/VERSION"
+fi
+mkdir -p /etc/botdactyl
+cat > /etc/botdactyl/config.env <<EOF
+REPO=${REPO}
+BRANCH=${BRANCH}
+DOMAIN=${DOMAIN}
+PUBLIC_IP=${PUBLIC_IP}
+EOF
+chmod 644 /etc/botdactyl/config.env
 chown -R "root:$SERVICE_USER" "$INSTALL_DIR"
 find "$INSTALL_DIR" -type d -exec chmod 755 {} +
 find "$INSTALL_DIR" -type f -exec chmod 644 {} +
 chmod 755 "$INSTALL_DIR/server.py"
-ok "Файлы установлены в ${INSTALL_DIR}"
+ok "Файлы установлены в ${INSTALL_DIR} (версия: $(cat "$INSTALL_DIR/VERSION" 2>/dev/null || echo 'unknown'))"
 
 # [5/8] Initialize credentials & database
 step 5 "Настраиваю учётную запись администратора"

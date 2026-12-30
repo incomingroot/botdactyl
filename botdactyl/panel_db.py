@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from migrations import migrate_up
+
 DATA_DIR = Path(os.environ.get("BOTDACTYL_DATA_DIR", "/var/lib/botdactyl"))
 DB_PATH = DATA_DIR / "panel.db"
 SESSION_TTL_SECONDS = 7 * 24 * 3600
@@ -104,52 +106,17 @@ class PanelDB:
     def __init__(self, db_path: Path = DB_PATH) -> None:
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        migrate_up(db_path)
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA foreign_keys=ON")
-            self._init_schema()
         try:
             os.chmod(str(db_path), 0o600)
         except OSError:
             pass
-
-    def _init_schema(self) -> None:
-        self._conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT NOT NULL UNIQUE,
-                password_hash TEXT NOT NULL,
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS sessions (
-                token_hash TEXT PRIMARY KEY,
-                user_id INTEGER NOT NULL,
-                csrf_token TEXT NOT NULL,
-                created_at REAL NOT NULL,
-                expires_at REAL NOT NULL,
-                user_agent TEXT NOT NULL DEFAULT '',
-                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS instances (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                description TEXT NOT NULL DEFAULT '',
-                startup_cmd TEXT NOT NULL DEFAULT 'python bot.py',
-                auto_restart INTEGER NOT NULL DEFAULT 1,
-                desired_state TEXT NOT NULL DEFAULT 'stopped' CHECK(desired_state IN ('running', 'stopped')),
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL
-            );
-            """
-        )
-        self._conn.commit()
 
     def close(self) -> None:
         with self._lock:
@@ -345,3 +312,34 @@ class PanelDB:
         with self._lock:
             self._conn.execute("DELETE FROM instances WHERE id = ?", (inst_id,))
             self._conn.commit()
+
+    # Settings key/value store
+    def get_setting(self, key: str, default: str = "") -> str:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM panel_settings WHERE key = ?", (key,)
+            ).fetchone()
+        return str(row["value"]) if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO panel_settings (key, value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (key, str(value), time.time()),
+            )
+            self._conn.commit()
+
+    def get_settings(self, keys: list[str] | None = None) -> dict[str, str]:
+        with self._lock:
+            if keys:
+                ph = ",".join("?" for _ in keys)
+                rows = self._conn.execute(
+                    f"SELECT key, value FROM panel_settings WHERE key IN ({ph})", tuple(keys)
+                ).fetchall()
+            else:
+                rows = self._conn.execute("SELECT key, value FROM panel_settings").fetchall()
+        return {str(r["key"]): str(r["value"]) for r in rows}
