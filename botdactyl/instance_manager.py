@@ -20,6 +20,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+from helper_client import HelperUnavailable, helper_available, helper_call
 from panel_db import DATA_DIR, PanelDB, mask_secret
 
 SERVERS_DIR = DATA_DIR / "servers"
@@ -246,12 +247,19 @@ class InstanceManager:
             raise ValueError("Недопустимый путь")
         if any(p in HIDDEN_DIRS for p in parts):
             raise ValueError("Служебная директория защищена")
-        target = app_root.joinpath(*parts).resolve()
-        if target != app_root and app_root not in target.parents:
+        target = app_root.joinpath(*parts)
+        # Reject explicit symlinks anywhere inside the requested path
+        cur = app_root
+        for part in parts:
+            cur = cur / part
+            if cur.is_symlink():
+                raise ValueError("Символические ссылки запрещены")
+        resolved = target.resolve()
+        if resolved != app_root and app_root not in resolved.parents:
             raise ValueError("Выход за пределы каталога запрещён")
-        if not allow_root and target == app_root:
+        if not allow_root and resolved == app_root:
             raise ValueError("Нельзя изменить корневой каталог")
-        return target
+        return resolved
 
     def _read_proc_stats(self, rt: InstanceRuntime) -> None:
         proc = rt.proc
@@ -508,7 +516,27 @@ class InstanceManager:
         rt.prev_cpu_ticks = 0
         rt.prev_cpu_mono = 0.0
 
-        # Ensure -u for unbuffered output on python
+        # Ensure safe ownership/isolation via root helper when available
+        if helper_available():
+            try:
+                helper_call("provision_bot", {
+                    "bot_id": iid,
+                    "startup_cmd": inst["startup_cmd"],
+                    "python_bin": inst.get("python_bin") or "/usr/bin/python3",
+                    "cpu_quota": int(inst.get("cpu_quota_pct") or 50),
+                    "mem_limit_mb": int(inst.get("mem_limit_mb") or 256),
+                    "tasks_max": int(inst.get("tasks_max") or 64),
+                    "auto_restart": bool(inst.get("auto_restart", True)),
+                })
+                helper_call("bot_start", {"bot_id": iid})
+                rt.status = "running"
+                rt.started_at = time.time()
+                self._sys_log(iid, f"Started isolated systemd unit botdactyl-bot-{iid}.service (user bd-{iid})")
+                return
+            except HelperUnavailable:
+                pass
+
+        # Fallback (local dev / non-systemd environments): direct isolated subprocess
         if len(argv) >= 2 and argv[1] != "-u":
             argv = [argv[0], "-u", *argv[1:]]
 
@@ -825,7 +853,8 @@ class InstanceManager:
             raise ValueError("Установка уже выполняется")
         lines = [ln.strip() for ln in requirements_text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
         for ln in lines:
-            if ln.startswith("-") or not re.match(r"^[A-Za-z0-9._\-\[\]<>=!~,;@:/+# ]+$", ln):
+            low = ln.lower()
+            if ln.startswith("-") or "://" in ln or "file:" in low or "git+" in low or not re.match(r"^[A-Za-z0-9._\-\[\]<>=!~,; ]+$", ln):
                 raise ValueError(f"Недопустимая строка зависимости: {ln}")
 
         req_file = self._app_dir(inst_id) / "requirements.txt"

@@ -119,8 +119,8 @@ step 2 "Устанавливаю системные пакеты (Python, venv, 
 export DEBIAN_FRONTEND=noninteractive
 info "Обновляю индекс пакетов apt…"
 apt-get update
-info "Устанавливаю python3, python3-venv, python3-pip, git, curl, tar, caddy, ufw…"
-apt-get install -y --no-install-recommends ca-certificates curl tar git python3 python3-venv python3-pip caddy ufw
+info "Устанавливаю python3, python3-venv, python3-pip, python3-cryptography, git, curl, tar, caddy, ufw…"
+apt-get install -y --no-install-recommends ca-certificates curl tar git python3 python3-venv python3-pip python3-cryptography caddy ufw
 ok "Python: $(python3 --version)"
 ok "Git: $(git --version)"
 ok "Caddy: $(caddy version | head -n1)"
@@ -191,8 +191,9 @@ PUBLIC_IP=${PUBLIC_IP}
 EOF
 chmod 644 /etc/botdactyl/config.env
 cp "$REL_DIR/root/botdactyl-updater" /usr/local/libexec/botdactyl-updater
-chmod 755 /usr/local/libexec/botdactyl-updater
-chown root:root /usr/local/libexec/botdactyl-updater
+cp "$REL_DIR/root/botdactyl-helper" /usr/local/libexec/botdactyl-helper
+chmod 755 /usr/local/libexec/botdactyl-updater /usr/local/libexec/botdactyl-helper
+chown root:root /usr/local/libexec/botdactyl-updater /usr/local/libexec/botdactyl-helper
 ok "Файлы установлены в ${REL_DIR} → ${INSTALL_DIR} (версия: ${REL_VER})"
 
 # [5/8] Initialize credentials & database
@@ -208,7 +209,7 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from panel_db import PanelDB
 db = PanelDB(Path(sys.argv[2]) / "panel.db")
-db.ensure_user(sys.argv[3], sys.argv[4])
+db.ensure_user(sys.argv[3], sys.argv[4], must_change_password=True)
 db.close()
 PY
   cat > "$CREDS_FILE" <<EOF
@@ -232,12 +233,14 @@ sed -e "s|__DOMAIN__|${DOMAIN}|g" -e "s|__IP__|${PUBLIC_IP}|g" \
 chmod 644 /etc/systemd/system/botdactyl.service
 cp "$INSTALL_DIR/systemd/botdactyl-updater.path" /etc/systemd/system/botdactyl-updater.path
 cp "$INSTALL_DIR/systemd/botdactyl-updater.service" /etc/systemd/system/botdactyl-updater.service
-chmod 644 /etc/systemd/system/botdactyl-updater.path /etc/systemd/system/botdactyl-updater.service
+cp "$INSTALL_DIR/systemd/botdactyl-helper.service" /etc/systemd/system/botdactyl-helper.service
+chmod 644 /etc/systemd/system/botdactyl-updater.path /etc/systemd/system/botdactyl-updater.service /etc/systemd/system/botdactyl-helper.service
 systemctl daemon-reload
+systemctl enable --now botdactyl-helper.service >/dev/null
 systemctl enable botdactyl >/dev/null
 systemctl enable --now botdactyl-updater.path >/dev/null
 systemctl restart botdactyl
-ok "Сервис botdactyl и служба автообновлений (botdactyl-updater.path) запущены"
+ok "Сервисы botdactyl, botdactyl-helper и botdactyl-updater.path запущены"
 
 if [ -f /etc/caddy/Caddyfile ] && [ ! -f /etc/caddy/Caddyfile.botdactyl.bak ]; then
   cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.botdactyl.bak

@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from instance_manager import InstanceManager, MAX_UPLOAD_BYTES
 from panel_db import DATA_DIR, PanelDB, RateLimiter, SESSION_TTL_SECONDS
+from security import build_otpauth_uri, extract_client_ip, generate_backup_codes, generate_totp_secret
 from updater import (
     check_github_release,
     get_configured_repo,
@@ -474,12 +475,14 @@ sse_sem = threading.Semaphore(MAX_SSE_CLIENTS)
 class Handler(BaseHTTPRequestHandler):
     # Clean per-request close behind Caddy (clients still get HTTP/2 & HTTP/3 from Caddy)
     protocol_version = "HTTP/1.0"
+    timeout = 30
 
     def log_message(self, fmt: str, *args: Any) -> None:
         return
 
     def _ip(self) -> str:
-        return self.headers.get("X-Forwarded-For", "").split(",")[0].strip() or (self.client_address[0] if self.client_address else "unknown")
+        remote = self.client_address[0] if self.client_address else ""
+        return extract_client_ip(remote, self.headers.get("X-Forwarded-For", ""))
 
     def _cookie_tok(self) -> str:
         c = SimpleCookie()
@@ -547,7 +550,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Ожидается JSON-объект")
         return obj
 
-    def _auth(self, csrf: bool = False) -> dict[str, Any] | None:
+    def _auth(self, csrf: bool = False, allow_password_change_only: bool = False) -> dict[str, Any] | None:
         s = self._session()
         if not s:
             self._json({"error": "Требуется вход"}, HTTPStatus.UNAUTHORIZED)
@@ -557,6 +560,9 @@ class Handler(BaseHTTPRequestHandler):
             if not sent or not hmac.compare_digest(sent, s["csrf_token"]):
                 self._json({"error": "Недействительный CSRF-токен"}, HTTPStatus.FORBIDDEN)
                 return None
+        if s.get("must_change_password") and not allow_password_change_only:
+            self._json({"error": "Требуется обязательная смена временного пароля", "must_change_password": True}, HTTPStatus.FORBIDDEN)
+            return None
         return s
 
     def _exec(self, fn: Any) -> None:
@@ -665,11 +671,27 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/auth/me":
             s = self._session()
-            self._json({"authenticated": bool(s), **({"username": s["username"], "csrf_token": s["csrf_token"], "sessions_active": panel_db.count_sessions()} if s else {})})
+            self._json({
+                "authenticated": bool(s),
+                **({
+                    "username": s["username"],
+                    "csrf_token": s["csrf_token"],
+                    "sessions_active": panel_db.count_sessions(),
+                    "must_change_password": s.get("must_change_password", False),
+                    "totp_enabled": s.get("totp_enabled", False),
+                    "role": s.get("role", "admin"),
+                } if s else {}),
+            })
             return
 
         s = self._auth(csrf=False)
         if not s:
+            return
+        if path == "/api/auth/sessions":
+            self._json({"sessions": panel_db.list_sessions(s["user_id"], s["token_hash"])})
+            return
+        if path == "/api/security/audit":
+            self._json({"entries": panel_db.list_audit_logs(150)})
             return
         if path == "/api/vps/metrics":
             self._json(collector.get_full()[1])
@@ -762,20 +784,37 @@ class Handler(BaseHTTPRequestHandler):
                 b = self._read_json()
             except ValueError as e:
                 self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST); return
-            u = panel_db.authenticate(str(b.get("username", "")), str(b.get("password", "")))
+            u, auth_status = panel_db.authenticate(
+                str(b.get("username", "")),
+                str(b.get("password", "")),
+                str(b.get("totp_code", "")),
+            )
+            if auth_status == "requires_2fa":
+                self._json({"error": "Введите 6-значный код 2FA или резервный код", "requires_2fa": True}, HTTPStatus.UNAUTHORIZED); return
             if not u:
                 login_limiter.record_failure(ip)
-                self._json({"error": "Неверный логин или пароль"}, HTTPStatus.UNAUTHORIZED); return
+                panel_db.log_audit(None, str(b.get("username", ""))[:48], "auth.login_failed", "", ip)
+                self._json({"error": "Неверный логин, пароль или код 2FA"}, HTTPStatus.UNAUTHORIZED); return
             login_limiter.reset(ip)
-            tok, csrf, _ = panel_db.create_session(u["id"], self.headers.get("User-Agent", ""))
-            self._json({"authenticated": True, "username": u["username"], "csrf_token": csrf}, HTTPStatus.OK, {"Set-Cookie": self._cookie_hdr(tok)})
+            tok, csrf, _ = panel_db.create_session(u["id"], self.headers.get("User-Agent", ""), ip)
+            panel_db.log_audit(u["id"], u["username"], "auth.login", "", ip)
+            self._json({
+                "authenticated": True,
+                "username": u["username"],
+                "csrf_token": csrf,
+                "must_change_password": u["must_change_password"],
+                "totp_enabled": u["totp_enabled"],
+                "role": u["role"],
+            }, HTTPStatus.OK, {"Set-Cookie": self._cookie_hdr(tok)})
             return
 
-        s = self._auth(csrf=True)
+        allow_pw_only = path in ("/api/auth/logout", "/api/auth/password")
+        s = self._auth(csrf=True, allow_password_change_only=allow_pw_only)
         if not s:
             return
         if path == "/api/auth/logout":
             panel_db.delete_session(self._cookie_tok())
+            panel_db.log_audit(s["user_id"], s["username"], "auth.logout", "", self._ip())
             self._json({"ok": True}, HTTPStatus.OK, {"Set-Cookie": self._cookie_hdr("", clear=True)}); return
         if path == "/api/auth/password":
             def act():
@@ -783,6 +822,34 @@ class Handler(BaseHTTPRequestHandler):
                 ok, msg = panel_db.update_credentials(s["user_id"], str(b.get("current_password", "")), str(b.get("new_username", "")).strip() or None, str(b.get("new_password", "")) or None, s["token_hash"])
                 if not ok:
                     raise ValueError(msg)
+                panel_db.log_audit(s["user_id"], s["username"], "auth.credentials_updated", "", self._ip())
+                return {"ok": True, "message": msg, "must_change_password": False}
+            self._exec(act); return
+        if path == "/api/auth/sessions/revoke-others":
+            cnt = panel_db.revoke_other_sessions(s["user_id"], s["token_hash"])
+            panel_db.log_audit(s["user_id"], s["username"], "auth.revoke_other_sessions", "", self._ip(), f"count={cnt}")
+            self._json({"ok": True, "revoked": cnt}); return
+        if path == "/api/security/2fa/setup":
+            sec = generate_totp_secret()
+            panel_db.set_totp_pending(s["user_id"], sec)
+            self._json({"secret": sec, "otpauth_uri": build_otpauth_uri(sec, s["username"])}); return
+        if path == "/api/security/2fa/enable":
+            def act():
+                b = self._read_json()
+                plain_codes, hashed_codes = generate_backup_codes(8)
+                ok, msg = panel_db.enable_totp(s["user_id"], str(b.get("code", "")), hashed_codes)
+                if not ok:
+                    raise ValueError(msg)
+                panel_db.log_audit(s["user_id"], s["username"], "security.2fa_enabled", "", self._ip())
+                return {"ok": True, "message": msg, "backup_codes": plain_codes}
+            self._exec(act); return
+        if path == "/api/security/2fa/disable":
+            def act():
+                b = self._read_json()
+                ok, msg = panel_db.disable_totp(s["user_id"], str(b.get("current_password", "")), str(b.get("code", "")))
+                if not ok:
+                    raise ValueError(msg)
+                panel_db.log_audit(s["user_id"], s["username"], "security.2fa_disabled", "", self._ip())
                 return {"ok": True, "message": msg}
             self._exec(act); return
         if path == "/api/settings/system/check-updates":
@@ -881,10 +948,20 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
     def do_DELETE(self) -> None:
-        if not self._auth(csrf=True):
+        s = self._auth(csrf=True)
+        if not s:
             return
         parsed = urlparse(self.path)
         path, qs = parsed.path, parse_qs(parsed.query)
+        m = re.fullmatch(r"/api/auth/sessions/([a-f0-9]{12,64})", path)
+        if m:
+            ok = panel_db.revoke_session_prefix(s["user_id"], m.group(1))
+            if ok:
+                panel_db.log_audit(s["user_id"], s["username"], "auth.session_revoked", m.group(1), self._ip())
+                self._json({"ok": True})
+            else:
+                self._json({"error": "Сессия не найдена"}, HTTPStatus.NOT_FOUND)
+            return
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)", path)
         if m:
             self._exec(lambda: (mgr.delete_instance(m.group(1)), {"ok": True})[1]); return

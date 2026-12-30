@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import sqlite3
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from migrations import migrate_up
+from security import SecretBox, consume_backup_code, verify_totp
 
 DATA_DIR = Path(os.environ.get("BOTDACTYL_DATA_DIR", "/var/lib/botdactyl"))
 DB_PATH = DATA_DIR / "panel.db"
@@ -107,6 +109,7 @@ class PanelDB:
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         migrate_up(db_path)
+        self.secret_box = SecretBox(db_path.parent / ".secret_key")
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -128,30 +131,135 @@ class PanelDB:
             row = self._conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()
             return bool(row and row["c"] > 0)
 
-    def ensure_user(self, username: str, password: str) -> bool:
+    def ensure_user(self, username: str, password: str, must_change_password: bool = False) -> bool:
         if self.has_users():
             return False
         now = time.time()
         with self._lock:
             self._conn.execute(
-                "INSERT INTO users (username, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                (username.strip(), hash_password(password), now, now),
+                """
+                INSERT INTO users (username, password_hash, must_change_password, role, created_at, updated_at)
+                VALUES (?, ?, ?, 'admin', ?, ?)
+                """,
+                (username.strip(), hash_password(password), 1 if must_change_password else 0, now, now),
             )
             self._conn.commit()
         return True
 
-    def authenticate(self, username: str, password: str) -> dict[str, Any] | None:
+    def authenticate(self, username: str, password: str, totp_code: str = "") -> tuple[dict[str, Any] | None, str]:
+        """Returns (user_dict, status) where status is 'ok' | 'invalid' | 'requires_2fa'."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT id, username, password_hash FROM users WHERE username = ?",
+                """
+                SELECT id, username, password_hash, must_change_password,
+                       totp_secret_enc, totp_enabled, backup_codes_json, role, allowed_instances_json
+                FROM users WHERE username = ?
+                """,
                 (username.strip(),),
             ).fetchone()
         if not row:
             verify_password(password, "scrypt$16384$8$1$" + ("00" * 16) + "$" + ("00" * 32))
-            return None
+            return None, "invalid"
         if not verify_password(password, row["password_hash"]):
+            return None, "invalid"
+        if row["totp_enabled"]:
+            if not totp_code:
+                return None, "requires_2fa"
+            secret = self.secret_box.decrypt(row["totp_secret_enc"])
+            ok = bool(secret and verify_totp(secret, totp_code))
+            if not ok:
+                try:
+                    codes = json.loads(row["backup_codes_json"] or "[]")
+                except json.JSONDecodeError:
+                    codes = []
+                matched, remaining = consume_backup_code(totp_code, codes)
+                if not matched:
+                    return None, "invalid"
+                with self._lock:
+                    self._conn.execute(
+                        "UPDATE users SET backup_codes_json = ?, updated_at = ? WHERE id = ?",
+                        (json.dumps(remaining), time.time(), row["id"]),
+                    )
+                    self._conn.commit()
+        return {
+            "id": row["id"],
+            "username": row["username"],
+            "must_change_password": bool(row["must_change_password"]),
+            "totp_enabled": bool(row["totp_enabled"]),
+            "role": row["role"] or "admin",
+            "allowed_instances": json.loads(row["allowed_instances_json"] or "[]"),
+        }, "ok"
+
+    def get_user(self, user_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id, username, must_change_password, totp_enabled, role, allowed_instances_json, created_at FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+        if not row:
             return None
-        return {"id": row["id"], "username": row["username"]}
+        return {
+            "id": row["id"],
+            "username": row["username"],
+            "must_change_password": bool(row["must_change_password"]),
+            "totp_enabled": bool(row["totp_enabled"]),
+            "role": row["role"] or "admin",
+            "allowed_instances": json.loads(row["allowed_instances_json"] or "[]"),
+            "created_at": row["created_at"],
+        }
+
+    def set_totp_pending(self, user_id: int, secret: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE users SET totp_secret_enc = ?, updated_at = ? WHERE id = ?",
+                (self.secret_box.encrypt(secret), time.time(), user_id),
+            )
+            self._conn.commit()
+
+    def enable_totp(self, user_id: int, code: str, backup_hashes: list[str]) -> tuple[bool, str]:
+        with self._lock:
+            row = self._conn.execute("SELECT totp_secret_enc FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row or not row["totp_secret_enc"]:
+            return False, "Сначала сгенерируйте секрет 2FA"
+        secret = self.secret_box.decrypt(row["totp_secret_enc"])
+        if not verify_totp(secret, code):
+            return False, "Неверный 6-значный код 2FA"
+        with self._lock:
+            self._conn.execute(
+                "UPDATE users SET totp_enabled = 1, backup_codes_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(backup_hashes), time.time(), user_id),
+            )
+            self._conn.commit()
+        return True, "2FA включена"
+
+    def disable_totp(self, user_id: int, current_password: str, code: str) -> tuple[bool, str]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT password_hash, totp_secret_enc, totp_enabled, backup_codes_json FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+        if not row:
+            return False, "Пользователь не найден"
+        if not verify_password(current_password, row["password_hash"]):
+            return False, "Неверный пароль"
+        if row["totp_enabled"]:
+            secret = self.secret_box.decrypt(row["totp_secret_enc"])
+            ok = bool(secret and verify_totp(secret, code))
+            if not ok:
+                try:
+                    codes = json.loads(row["backup_codes_json"] or "[]")
+                except json.JSONDecodeError:
+                    codes = []
+                ok, _ = consume_backup_code(code, codes)
+            if not ok:
+                return False, "Неверный код 2FA или резервный код"
+        with self._lock:
+            self._conn.execute(
+                "UPDATE users SET totp_enabled = 0, totp_secret_enc = '', backup_codes_json = '[]', updated_at = ? WHERE id = ?",
+                (time.time(), user_id),
+            )
+            self._conn.commit()
+        return True, "2FA отключена"
 
     def update_credentials(
         self,
@@ -177,16 +285,18 @@ class PanelDB:
             return False, "Логин может содержать только буквы, цифры и . _ -"
 
         final_hash = row["password_hash"]
+        clear_must_change = False
         if new_password:
             if len(new_password) < 8:
                 return False, "Новый пароль должен быть не короче 8 символов"
             final_hash = hash_password(new_password)
+            clear_must_change = True
 
         try:
             with self._lock:
                 self._conn.execute(
-                    "UPDATE users SET username = ?, password_hash = ?, updated_at = ? WHERE id = ?",
-                    (final_user, final_hash, time.time(), user_id),
+                    "UPDATE users SET username = ?, password_hash = ?, must_change_password = CASE WHEN ? THEN 0 ELSE must_change_password END, updated_at = ? WHERE id = ?",
+                    (final_user, final_hash, 1 if clear_must_change else 0, time.time(), user_id),
                 )
                 if new_password:
                     if keep_session_hash:
@@ -197,12 +307,19 @@ class PanelDB:
                     else:
                         self._conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
                 self._conn.commit()
+            if clear_must_change:
+                creds = self.db_path.parent / "credentials.txt"
+                if creds.is_file():
+                    try:
+                        creds.unlink()
+                    except OSError:
+                        pass
             return True, "Данные входа обновлены"
         except sqlite3.IntegrityError:
             return False, "Такой логин уже занят"
 
     # Sessions
-    def create_session(self, user_id: int, user_agent: str = "") -> tuple[str, str, float]:
+    def create_session(self, user_id: int, user_agent: str = "", ip: str = "") -> tuple[str, str, float]:
         raw = secrets.token_urlsafe(32)
         csrf = secrets.token_urlsafe(24)
         now = time.time()
@@ -210,8 +327,8 @@ class PanelDB:
         with self._lock:
             self._conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
             self._conn.execute(
-                "INSERT INTO sessions (token_hash, user_id, csrf_token, created_at, expires_at, user_agent) VALUES (?, ?, ?, ?, ?, ?)",
-                (hash_token(raw), user_id, csrf, now, exp, user_agent[:200]),
+                "INSERT INTO sessions (token_hash, user_id, csrf_token, created_at, expires_at, user_agent, ip, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (hash_token(raw), user_id, csrf, now, exp, user_agent[:200], ip[:64], now),
             )
             self._conn.commit()
         return raw, csrf, exp
@@ -224,7 +341,8 @@ class PanelDB:
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT s.token_hash, s.user_id, s.csrf_token, s.expires_at, u.username
+                SELECT s.token_hash, s.user_id, s.csrf_token, s.expires_at, s.ip,
+                       u.username, u.must_change_password, u.totp_enabled, u.role, u.allowed_instances_json
                 FROM sessions s JOIN users u ON u.id = s.user_id
                 WHERE s.token_hash = ?
                 """,
@@ -236,7 +354,74 @@ class PanelDB:
                 self._conn.execute("DELETE FROM sessions WHERE token_hash = ?", (th,))
                 self._conn.commit()
                 return None
-            return dict(row)
+            self._conn.execute("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?", (now, th))
+            self._conn.commit()
+            d = dict(row)
+            d["must_change_password"] = bool(d["must_change_password"])
+            d["totp_enabled"] = bool(d["totp_enabled"])
+            d["role"] = d["role"] or "admin"
+            d["allowed_instances"] = json.loads(d.pop("allowed_instances_json", "[]") or "[]")
+            return d
+
+    def list_sessions(self, user_id: int, current_token_hash: str) -> list[dict[str, Any]]:
+        now = time.time()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT token_hash, created_at, expires_at, last_seen_at, user_agent, ip FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY last_seen_at DESC",
+                (user_id, now),
+            ).fetchall()
+        return [
+            {
+                "id": r["token_hash"][:16],
+                "created_at": r["created_at"],
+                "expires_at": r["expires_at"],
+                "last_seen_at": r["last_seen_at"],
+                "user_agent": r["user_agent"],
+                "ip": r["ip"],
+                "is_current": r["token_hash"] == current_token_hash,
+            }
+            for r in rows
+        ]
+
+    def revoke_session_prefix(self, user_id: int, prefix: str) -> bool:
+        if len(prefix) < 12:
+            return False
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM sessions WHERE user_id = ? AND token_hash LIKE ?",
+                (user_id, f"{prefix}%"),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def revoke_other_sessions(self, user_id: int, keep_token_hash: str) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+                (user_id, keep_token_hash),
+            )
+            self._conn.commit()
+            return int(cur.rowcount)
+
+    # Audit log
+    def log_audit(self, user_id: int | None, username: str, action: str, target: str = "", ip: str = "", details: str = "") -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO audit_logs (ts, user_id, username, action, target, ip, details) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (time.time(), user_id, str(username)[:64], str(action)[:64], str(target)[:128], str(ip)[:64], str(details)[:400]),
+            )
+            self._conn.execute(
+                "DELETE FROM audit_logs WHERE id NOT IN (SELECT id FROM audit_logs ORDER BY id DESC LIMIT 5000)"
+            )
+            self._conn.commit()
+
+    def list_audit_logs(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, ts, username, action, target, ip, details FROM audit_logs ORDER BY id DESC LIMIT ?",
+                (max(1, min(500, limit)),),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def delete_session(self, raw_token: str) -> None:
         if not raw_token:

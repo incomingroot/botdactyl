@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""Minimal privileged helper for BotDactyl over Unix socket (/run/botdactyl/helper.sock).
+
+Exposes ONLY a fixed allowlist of operations with strict identifier and parameter validation.
+Allows botdactyl.service to keep NoNewPrivileges=true and ProtectSystem=strict while each bot
+runs in its own isolated systemd unit under a dedicated user (bd-<id>).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+DATA_DIR = Path(os.environ.get("BOTDACTYL_DATA_DIR", "/var/lib/botdactyl"))
+SERVERS_DIR = DATA_DIR / "servers"
+UNITS_DIR = Path(os.environ.get("BOTDACTYL_UNITS_DIR", "/etc/systemd/system"))
+SOCK_PATH = Path(os.environ.get("BOTDACTYL_HELPER_SOCKET", "/run/botdactyl/helper.sock"))
+
+BOT_ID_RE = re.compile(r"^[a-z0-9]{6,20}$")
+ALLOWED_PYTHONS = re.compile(r"^/usr/bin/python3(\.\d{1,2})?$")
+UNIT_PREFIX = "botdactyl-bot-"
+
+
+def bot_user(bot_id: str) -> str:
+    validate_bot_id(bot_id)
+    return f"bd-{bot_id}"
+
+
+def unit_name(bot_id: str) -> str:
+    validate_bot_id(bot_id)
+    return f"{UNIT_PREFIX}{bot_id}.service"
+
+
+def validate_bot_id(bot_id: str) -> str:
+    if not isinstance(bot_id, str) or not BOT_ID_RE.match(bot_id):
+        raise ValueError("Invalid bot_id")
+    return bot_id
+
+
+def validate_limits(cpu_quota: Any, mem_mb: Any, tasks_max: Any) -> tuple[int, int, int]:
+    cpu = int(cpu_quota if cpu_quota is not None else 50)
+    mem = int(mem_mb if mem_mb is not None else 256)
+    tasks = int(tasks_max if tasks_max is not None else 64)
+    if not (5 <= cpu <= 400):
+        raise ValueError("cpu_quota must be 5..400")
+    if not (32 <= mem <= 8192):
+        raise ValueError("mem_limit_mb must be 32..8192")
+    if not (8 <= tasks <= 1024):
+        raise ValueError("tasks_max must be 8..1024")
+    return cpu, mem, tasks
+
+
+def build_startup_exec(bot_id: str, startup_cmd: str, python_bin: str = "/usr/bin/python3") -> str:
+    validate_bot_id(bot_id)
+    bot_dir = SERVERS_DIR / bot_id
+    argv = shlex.split((startup_cmd or "python bot.py").strip())
+    if not argv:
+        raise ValueError("Empty startup command")
+    exe = argv[0]
+    venv_py = bot_dir / "venv" / "bin" / "python"
+    venv_pip = bot_dir / "venv" / "bin" / "pip"
+    if exe in ("python", "python3"):
+        if venv_py.is_file():
+            argv[0] = str(venv_py)
+        else:
+            if not ALLOWED_PYTHONS.match(python_bin):
+                raise ValueError("Invalid python binary")
+            argv[0] = python_bin
+        if len(argv) >= 2 and argv[1] != "-u":
+            argv = [argv[0], "-u", *argv[1:]]
+    elif exe in ("pip", "pip3"):
+        if not venv_pip.is_file():
+            raise ValueError("venv pip missing")
+        argv[0] = str(venv_pip)
+    else:
+        raise ValueError("Only python/python3/pip/pip3 startup commands are allowed")
+    return " ".join(shlex.quote(a) for a in argv)
+
+
+def render_bot_unit(
+    bot_id: str,
+    exec_start: str,
+    cpu_quota: int = 50,
+    mem_mb: int = 256,
+    tasks_max: int = 64,
+    auto_restart: bool = True,
+) -> str:
+    validate_bot_id(bot_id)
+    cpu, mem, tasks = validate_limits(cpu_quota, mem_mb, tasks_max)
+    usr = bot_user(bot_id)
+    bdir = SERVERS_DIR / bot_id
+    app_dir = bdir / "app"
+    env_file = bdir / ".env"
+    log_file = bdir / "console.log"
+    restart_policy = "on-failure" if auto_restart else "no"
+    inaccessible = [
+        str(DATA_DIR / "panel.db"),
+        str(DATA_DIR / "panel.db-wal"),
+        str(DATA_DIR / "panel.db-shm"),
+        str(DATA_DIR / "credentials.txt"),
+        str(DATA_DIR / ".secret_key"),
+        str(DATA_DIR / "backups"),
+        str(DATA_DIR / "updater"),
+    ]
+    return f"""[Unit]
+Description=BotDactyl Isolated Bot {bot_id}
+After=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=8
+
+[Service]
+Type=simple
+User={usr}
+Group={usr}
+WorkingDirectory={app_dir}
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=HOME={bdir}
+Environment=LANG=C.UTF-8
+Environment=PATH={bdir}/venv/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-{env_file}
+ExecStart={exec_start}
+StandardOutput=append:{log_file}
+StandardError=append:{log_file}
+Restart={restart_policy}
+RestartSec=5
+
+CPUQuota={cpu}%
+MemoryMax={mem}M
+TasksMax={tasks}
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths={bdir}
+InaccessiblePaths={' '.join(inaccessible)}
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def _ensure_user_and_dirs(bot_id: str) -> None:
+    import grp
+    import pwd
+    usr = bot_user(bot_id)
+    try:
+        pw = pwd.getpwnam(usr)
+    except KeyError:
+        subprocess.run(["useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", usr], check=True)
+        pw = pwd.getpwnam(usr)
+    panel_gid = grp.getgrnam("botdactyl").gr_gid
+    bdir = SERVERS_DIR / bot_id
+    app_dir = bdir / "app"
+    bdir.mkdir(parents=True, exist_ok=True)
+    app_dir.mkdir(parents=True, exist_ok=True)
+    log_file = bdir / "console.log"
+    if not log_file.exists():
+        log_file.write_text("", encoding="utf-8")
+    # botdactyl group can read/edit files while other bd-* users CANNOT access bdir (0700/0770)
+    os.chown(str(bdir), pw.pw_uid, panel_gid)
+    os.chmod(str(bdir), 0o770)
+    os.chown(str(app_dir), pw.pw_uid, panel_gid)
+    os.chmod(str(app_dir), 0o2770)
+    os.chown(str(log_file), pw.pw_uid, panel_gid)
+    os.chmod(str(log_file), 0o660)
+
+
+def _chown_bot_tree(bot_id: str) -> None:
+    import grp
+    import pwd
+    usr = bot_user(bot_id)
+    pw = pwd.getpwnam(usr)
+    panel_gid = grp.getgrnam("botdactyl").gr_gid
+    bdir = SERVERS_DIR / bot_id
+    if not bdir.exists():
+        return
+    for root, dirs, files in os.walk(str(bdir), followlinks=False):
+        os.chown(root, pw.pw_uid, panel_gid, follow_symlinks=False)
+        for d in dirs:
+            p = os.path.join(root, d)
+            if not os.path.islink(p):
+                os.chown(p, pw.pw_uid, panel_gid, follow_symlinks=False)
+        for f in files:
+            p = os.path.join(root, f)
+            if not os.path.islink(p):
+                os.chown(p, pw.pw_uid, panel_gid, follow_symlinks=False)
+
+
+def _systemctl(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["systemctl", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20)
+
+
+def dispatch(op: str, params: dict[str, Any]) -> dict[str, Any]:
+    if op == "ping":
+        return {"ok": True, "helper": "botdactyl-helper"}
+
+    if op == "provision_bot":
+        bid = validate_bot_id(params.get("bot_id", ""))
+        _ensure_user_and_dirs(bid)
+        exec_s = build_startup_exec(bid, str(params.get("startup_cmd", "python bot.py")), str(params.get("python_bin", "/usr/bin/python3")))
+        content = render_bot_unit(
+            bid,
+            exec_s,
+            cpu_quota=int(params.get("cpu_quota", 50)),
+            mem_mb=int(params.get("mem_limit_mb", 256)),
+            tasks_max=int(params.get("tasks_max", 64)),
+            auto_restart=bool(params.get("auto_restart", True)),
+        )
+        unit_path = UNITS_DIR / unit_name(bid)
+        unit_path.write_text(content, encoding="utf-8")
+        os.chmod(str(unit_path), 0o644)
+        _systemctl("daemon-reload")
+        return {"ok": True, "unit": unit_name(bid), "user": bot_user(bid)}
+
+    if op == "deprovision_bot":
+        bid = validate_bot_id(params.get("bot_id", ""))
+        uname = unit_name(bid)
+        _systemctl("stop", uname)
+        _systemctl("disable", uname)
+        up = UNITS_DIR / uname
+        if up.exists():
+            up.unlink()
+        _systemctl("daemon-reload")
+        bdir = SERVERS_DIR / bid
+        if bdir.exists():
+            shutil.rmtree(str(bdir), ignore_errors=True)
+        subprocess.run(["userdel", bot_user(bid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return {"ok": True}
+
+    if op in ("bot_start", "bot_stop", "bot_kill", "bot_restart", "bot_enable", "bot_disable"):
+        bid = validate_bot_id(params.get("bot_id", ""))
+        uname = unit_name(bid)
+        if op == "bot_start":
+            _chown_bot_tree(bid)
+            res = _systemctl("start", uname)
+        elif op == "bot_stop":
+            res = _systemctl("stop", uname)
+        elif op == "bot_kill":
+            res = _systemctl("kill", "--signal=SIGKILL", uname)
+        elif op == "bot_restart":
+            _chown_bot_tree(bid)
+            res = _systemctl("restart", uname)
+        elif op == "bot_enable":
+            res = _systemctl("enable", uname)
+        else:
+            res = _systemctl("disable", uname)
+        if res.returncode != 0:
+            raise RuntimeError(res.stderr.strip() or f"systemctl {op} failed")
+        return {"ok": True}
+
+    if op == "bot_status":
+        bid = validate_bot_id(params.get("bot_id", ""))
+        uname = unit_name(bid)
+        res = _systemctl("show", uname, "--property=ActiveState,SubState,MainPID,MemoryCurrent,CPUUsageNSec,ExecMainStatus")
+        kv = dict(ln.split("=", 1) for ln in res.stdout.splitlines() if "=" in ln)
+        return {"ok": True, "status": kv}
+
+    if op == "fix_permissions":
+        bid = validate_bot_id(params.get("bot_id", ""))
+        _chown_bot_tree(bid)
+        return {"ok": True}
+
+    raise ValueError(f"Unsupported operation: {op}")
+
+
+def serve() -> None:
+    import grp
+    SOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if SOCK_PATH.exists():
+        SOCK_PATH.unlink()
+    panel_gid = grp.getgrnam("botdactyl").gr_gid
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(str(SOCK_PATH))
+    os.chown(str(SOCK_PATH), 0, panel_gid)
+    os.chmod(str(SOCK_PATH), 0o660)
+    srv.listen(16)
+    while True:
+        conn, _ = srv.accept()
+        try:
+            conn.settimeout(5.0)
+            data = conn.recv(65536).split(b"\n", 1)[0]
+            req = json.loads(data.decode("utf-8"))
+            resp = dispatch(str(req.get("op", "")), dict(req.get("params") or {}))
+        except Exception as err:
+            resp = {"ok": False, "error": str(err)}
+        try:
+            conn.sendall(json.dumps(resp).encode("utf-8") + b"\n")
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+
+if __name__ == "__main__":
+    serve()

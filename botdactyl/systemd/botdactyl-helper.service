@@ -1,0 +1,15 @@
+[Unit]
+Description=BotDactyl Privileged Helper Daemon
+After=local-fs.target
+
+[Service]
+Type=simple
+User=root
+RuntimeDirectory=botdactyl
+ExecStart=/usr/bin/python3 /usr/local/libexec/botdactyl-helper
+Restart=always
+RestartSec=2
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

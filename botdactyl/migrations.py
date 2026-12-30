@@ -90,10 +90,76 @@ def _m2_down(conn: sqlite3.Connection) -> None:
     conn.execute("DROP TABLE IF EXISTS panel_settings")
 
 
+def _col_exists(conn: sqlite3.Connection, table: str, col: str) -> bool:
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    return any(r[1] == col for r in rows)
+
+
+def _m3_up(conn: sqlite3.Connection) -> None:
+    user_cols = [
+        ("must_change_password", "INTEGER NOT NULL DEFAULT 0"),
+        ("totp_secret_enc", "TEXT NOT NULL DEFAULT ''"),
+        ("totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
+        ("backup_codes_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("role", "TEXT NOT NULL DEFAULT 'admin'"),
+        ("allowed_instances_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ]
+    for col, decl in user_cols:
+        if not _col_exists(conn, "users", col):
+            conn.execute(f"ALTER TABLE users ADD COLUMN {col} {decl}")
+
+    sess_cols = [
+        ("ip", "TEXT NOT NULL DEFAULT ''"),
+        ("last_seen_at", "REAL NOT NULL DEFAULT 0"),
+    ]
+    for col, decl in sess_cols:
+        if not _col_exists(conn, "sessions", col):
+            conn.execute(f"ALTER TABLE sessions ADD COLUMN {col} {decl}")
+
+    inst_cols = [
+        ("cpu_quota_pct", "INTEGER NOT NULL DEFAULT 50"),
+        ("mem_limit_mb", "INTEGER NOT NULL DEFAULT 256"),
+        ("tasks_max", "INTEGER NOT NULL DEFAULT 64"),
+        ("disk_limit_mb", "INTEGER NOT NULL DEFAULT 1024"),
+        ("python_bin", "TEXT NOT NULL DEFAULT '/usr/bin/python3'"),
+        ("git_url", "TEXT NOT NULL DEFAULT ''"),
+        ("git_branch", "TEXT NOT NULL DEFAULT 'main'"),
+        ("git_webhook_secret_enc", "TEXT NOT NULL DEFAULT ''"),
+        ("prev_commit", "TEXT NOT NULL DEFAULT ''"),
+        ("curr_commit", "TEXT NOT NULL DEFAULT ''"),
+        ("owner_id", "INTEGER"),
+    ]
+    for col, decl in inst_cols:
+        if not _col_exists(conn, "instances", col):
+            conn.execute(f"ALTER TABLE instances ADD COLUMN {col} {decl}")
+
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS audit_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts REAL NOT NULL,
+            user_id INTEGER,
+            username TEXT NOT NULL DEFAULT '',
+            action TEXT NOT NULL,
+            target TEXT NOT NULL DEFAULT '',
+            ip TEXT NOT NULL DEFAULT '',
+            details TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_logs(ts DESC);
+        """
+    )
+
+
+def _m3_down(conn: sqlite3.Connection) -> None:
+    conn.execute("DROP TABLE IF EXISTS audit_logs")
+    # SQLite column removal kept non-destructive to preserve compatibility on rollback.
+
+
 # Ordered (version, name, up_fn, down_fn)
 MIGRATIONS: list[tuple[int, str, MigrationFn, MigrationFn]] = [
     (1, "baseline_core_tables", _m1_up, _m1_down),
     (2, "panel_settings_table", _m2_up, _m2_down),
+    (3, "security_2fa_audit_isolation_meta", _m3_up, _m3_down),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]

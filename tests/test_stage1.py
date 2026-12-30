@@ -134,7 +134,7 @@ class TestMigrations(unittest.TestCase):
             db.close()
 
             prev_d, cur_d, _ = migrations.migrate_down(db_path, 1)
-            self.assertEqual(prev_d, 2)
+            self.assertEqual(prev_d, migrations.LATEST_VERSION)
             self.assertEqual(cur_d, 1)
             conn2 = sqlite3.connect(str(db_path))
             tables = {r[0] for r in conn2.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}

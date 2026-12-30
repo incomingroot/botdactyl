@@ -46,7 +46,12 @@
     const r = await fetch(url, o);
     if (r.status === 401 && url !== "/api/auth/login" && url !== "/api/auth/me") { showLogin(); throw new Error("Сессия истекла"); }
     const d = (r.headers.get("Content-Type") || "").includes("application/json") ? await r.json() : {};
-    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+    if (!r.ok) {
+      const err = new Error(d.error || `HTTP ${r.status}`);
+      err.data = d;
+      err.status = r.status;
+      throw err;
+    }
     return d;
   }
 
@@ -118,17 +123,33 @@
     $("login-pass").value = "";
   }
 
-  function showApp(user, csrf) {
+  function showApp(user, csrf, meta = {}) {
     state.csrf = csrf;
+    state.totpEnabled = Boolean(meta.totp_enabled);
+    state.mustChangePw = Boolean(meta.must_change_password);
     $("boot-screen").classList.add("hidden");
     $("login-view").classList.add("hidden");
     $("app-shell").classList.remove("hidden");
     $("side-user").textContent = user;
     $("set-user").value = user;
     initCharts();
-    switchTab("servers");
-    fetchVps();
-    startVpsSSE();
+    if (state.mustChangePw) {
+      switchTab("settings");
+      openSettingsSub("security");
+      $("must-change-banner").classList.remove("hidden");
+    } else {
+      $("must-change-banner").classList.add("hidden");
+      switchTab("servers");
+      fetchVps();
+      startVpsSSE();
+    }
+  }
+
+  function openSettingsSub(target) {
+    for (const x of $("settings-subnav").querySelectorAll(".it-btn")) x.classList.toggle("active", x.dataset.setsub === target);
+    for (const k of ["general", "security", "notifications", "backups", "system"]) {
+      $(`setsub-${k}`).classList.toggle("hidden", k !== target);
+    }
   }
 
   function switchTab(tab) {
@@ -149,22 +170,22 @@
 
   async function loadSettings() {
     try {
-      const [s, g, sys] = await Promise.all([
-        api("/api/settings/summary"),
-        api("/api/settings/general"),
-        api("/api/settings/system"),
-      ]);
+      const s = await api("/api/settings/summary");
       $("inf-user").textContent = s.username;
       $("inf-sess").textContent = String(s.sessions_active);
       $("inf-dom").textContent = s.domain;
       $("inf-ip").textContent = s.ipv4;
       $("inf-disk").textContent = fmtBytes(s.summary.disk_bytes, 1);
       $("inf-dir").textContent = s.data_dir;
-
+    } catch {}
+    try {
+      const g = await api("/api/settings/general");
       $("gen-name").value = g.panel_name || "BotDactyl";
       $("gen-lang").value = g.language || "ru";
       $("gen-tz").value = g.timezone || "UTC";
-
+    } catch {}
+    try {
+      const sys = await api("/api/settings/system");
       $("sys-repo").textContent = sys.repo || "—";
       $("sys-cur-ver").textContent = `v${sys.version || "0.0.0"}`;
       $("upd-cur").textContent = `v${sys.version || "0.0.0"}`;
@@ -176,6 +197,60 @@
       $("sys-domain").textContent = sys.domain || "—";
       renderUpdateState(sys.last_check || null);
       renderUpdateProgress(sys.update_status || null);
+    } catch {}
+    render2faState();
+    loadSecurityLists();
+  }
+
+  function render2faState() {
+    const on = Boolean(state.totpEnabled);
+    $("totp-dot").className = `s-dot ${on ? "ok" : ""}`;
+    $("totp-state").textContent = on ? "Включена" : "Выключена";
+    $("btn-2fa-setup").classList.toggle("hidden", on);
+    $("totp-disable-box").classList.toggle("hidden", !on);
+    if (on) $("totp-setup-box").classList.add("hidden");
+  }
+
+  async function loadSecurityLists() {
+    try {
+      const sr = await api("/api/auth/sessions");
+      const stb = $("sessions-tbody"); stb.textContent = "";
+      for (const s of sr.sessions || []) {
+        const tr = el("tr");
+        const actTd = el("td", "num");
+        if (s.is_current) {
+          actTd.appendChild(el("span", "sub-note", "Текущая"));
+        } else {
+          const btn = el("button", "outline-btn danger sm", "Выйти");
+          btn.type = "button";
+          btn.onclick = async () => {
+            try { await api(`/api/auth/sessions/${s.id}`, { method: "DELETE" }); loadSecurityLists(); } catch (e) { toast(e.message, true); }
+          };
+          actTd.appendChild(btn);
+        }
+        tr.append(
+          el("td", "mono", s.ip || "—"),
+          el("td", "truncate", s.user_agent || "—"),
+          el("td", "mono", new Date(s.created_at * 1000).toLocaleString("ru-RU")),
+          actTd
+        );
+        stb.appendChild(tr);
+      }
+    } catch {}
+    try {
+      const ar = await api("/api/security/audit");
+      const atb = $("audit-tbody"); atb.textContent = "";
+      for (const a of (ar.entries || []).slice(0, 40)) {
+        const tr = el("tr");
+        tr.append(
+          el("td", "mono", new Date(a.ts * 1000).toLocaleString("ru-RU")),
+          el("td", "mono", a.username || "—"),
+          el("td", "mono", a.action || ""),
+          el("td", "mono", a.target || "—"),
+          el("td", "mono", a.ip || "—")
+        );
+        atb.appendChild(tr);
+      }
     } catch {}
   }
 
@@ -422,9 +497,25 @@
   $("login-form").onsubmit = async (e) => {
     e.preventDefault(); $("login-error").classList.add("hidden");
     try {
-      const r = await api("/api/auth/login", { method: "POST", json: { username: $("login-user").value.trim(), password: $("login-pass").value } });
-      showApp(r.username, r.csrf_token);
-    } catch (err) { $("login-error").textContent = err.message; $("login-error").classList.remove("hidden"); }
+      const r = await api("/api/auth/login", {
+        method: "POST",
+        json: {
+          username: $("login-user").value.trim(),
+          password: $("login-pass").value,
+          totp_code: $("login-totp").value.trim(),
+        },
+      });
+      $("login-totp-wrap").classList.add("hidden");
+      $("login-totp").value = "";
+      showApp(r.username, r.csrf_token, r);
+    } catch (err) {
+      if (err.data && err.data.requires_2fa) {
+        $("login-totp-wrap").classList.remove("hidden");
+        setTimeout(() => $("login-totp").focus(), 40);
+      }
+      $("login-error").textContent = err.message;
+      $("login-error").classList.remove("hidden");
+    }
   };
   $("btn-logout").onclick = async () => { try { await api("/api/auth/logout", { method: "POST", json: {} }); } catch {} showLogin(); };
   $("mobile-menu-btn").onclick = () => document.querySelector(".sidebar").classList.toggle("open");
@@ -450,18 +541,60 @@
     try {
       const r = await api("/api/auth/password", { method: "POST", json: { current_password: $("set-cur").value, new_username: $("set-user").value.trim(), new_password: $("set-pw").value } });
       m.className = "alert alert-ok"; m.textContent = r.message; m.classList.remove("hidden");
-      $("set-cur").value = $("set-pw").value = $("set-pw2").value = ""; loadSettings();
+      $("set-cur").value = $("set-pw").value = $("set-pw2").value = "";
+      if (state.mustChangePw && r.must_change_password === false) {
+        state.mustChangePw = false;
+        $("must-change-banner").classList.add("hidden");
+        fetchVps();
+        startVpsSSE();
+      }
+      loadSettings();
     } catch (err) { m.className = "alert alert-err"; m.textContent = err.message; m.classList.remove("hidden"); }
+  };
+
+  $("btn-2fa-setup").onclick = async () => {
+    try {
+      const r = await api("/api/security/2fa/setup", { method: "POST", json: {} });
+      $("totp-secret").value = r.secret;
+      $("totp-uri").value = r.otpauth_uri;
+      $("totp-setup-box").classList.remove("hidden");
+      $("totp-backup-box").classList.add("hidden");
+    } catch (e) { toast(e.message, true); }
+  };
+  $("btn-2fa-enable").onclick = async () => {
+    const m = $("totp-msg"); m.classList.add("hidden");
+    try {
+      const r = await api("/api/security/2fa/enable", { method: "POST", json: { code: $("totp-code").value.trim() } });
+      state.totpEnabled = true;
+      render2faState();
+      $("totp-backup-codes").textContent = (r.backup_codes || []).join("\n");
+      $("totp-backup-box").classList.remove("hidden");
+      $("totp-code").value = "";
+      m.className = "alert alert-ok"; m.textContent = r.message; m.classList.remove("hidden");
+    } catch (e) { m.className = "alert alert-err"; m.textContent = e.message; m.classList.remove("hidden"); }
+  };
+  $("btn-2fa-disable").onclick = async () => {
+    const m = $("totp-msg"); m.classList.add("hidden");
+    try {
+      const r = await api("/api/security/2fa/disable", { method: "POST", json: { current_password: $("totp-dis-pw").value, code: $("totp-dis-code").value.trim() } });
+      state.totpEnabled = false;
+      render2faState();
+      $("totp-dis-pw").value = $("totp-dis-code").value = "";
+      m.className = "alert alert-ok"; m.textContent = r.message; m.classList.remove("hidden");
+    } catch (e) { m.className = "alert alert-err"; m.textContent = e.message; m.classList.remove("hidden"); }
+  };
+  $("btn-revoke-others").onclick = async () => {
+    try {
+      const r = await api("/api/auth/sessions/revoke-others", { method: "POST", json: {} });
+      toast(`Завершено сессий: ${r.revoked}`);
+      loadSecurityLists();
+    } catch (e) { toast(e.message, true); }
   };
 
   $("settings-subnav").addEventListener("click", (e) => {
     const b = e.target.closest(".it-btn");
     if (!b) return;
-    const target = b.dataset.setsub;
-    for (const x of $("settings-subnav").querySelectorAll(".it-btn")) x.classList.toggle("active", x === b);
-    for (const k of ["general", "security", "notifications", "backups", "system"]) {
-      $(`setsub-${k}`).classList.toggle("hidden", k !== target);
-    }
+    openSettingsSub(b.dataset.setsub);
   });
 
   $("general-form").onsubmit = async (e) => {
@@ -520,5 +653,5 @@
   };
   window.addEventListener("resize", () => { if (state.tab === "vps") drawCharts(); });
 
-  api("/api/auth/me").then((r) => r.authenticated ? showApp(r.username, r.csrf_token) : showLogin()).catch(() => showLogin());
+  api("/api/auth/me").then((r) => r.authenticated ? showApp(r.username, r.csrf_token, r) : showLogin()).catch(() => showLogin());
 })();

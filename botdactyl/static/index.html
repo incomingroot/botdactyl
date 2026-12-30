@@ -36,6 +36,10 @@
             <span>Пароль</span>
             <input type="password" id="login-pass" name="password" autocomplete="current-password" placeholder="••••••••••••" required>
           </label>
+          <label class="field hidden" id="login-totp-wrap">
+            <span>Код 2FA (или резервный код)</span>
+            <input type="text" id="login-totp" class="mono" autocomplete="one-time-code" placeholder="123456">
+          </label>
           <div id="login-error" class="alert alert-err hidden" role="alert"></div>
           <button type="submit" class="pill-cta" id="login-submit">
             <span>Войти в панель</span>
@@ -467,6 +471,7 @@
 
         <!-- Settings: Security -->
         <section id="setsub-security" class="sub-panel hidden">
+          <div id="must-change-banner" class="alert alert-err hidden">Требуется смена временного пароля. После смены файл <code>credentials.txt</code> будет удалён автоматически.</div>
           <div class="split-2">
             <form id="pw-form" class="surface-box form-stack">
               <span class="micro-label">УЧЁТНАЯ ЗАПИСЬ</span>
@@ -478,18 +483,68 @@
               <div><button type="submit" class="pill-cta sm"><span>Обновить доступ</span><span class="arrow">↗</span></button></div>
             </form>
 
-            <div class="surface-box">
-              <div class="box-head"><span class="micro-label">СВОДКА</span></div>
-              <dl class="kv-grid">
-                <div><dt>Пользователь</dt><dd id="inf-user" class="mono">—</dd></div>
-                <div><dt>Активных сессий</dt><dd id="inf-sess" class="mono">—</dd></div>
-                <div><dt>Домен</dt><dd id="inf-dom" class="mono">—</dd></div>
-                <div><dt>IPv4</dt><dd id="inf-ip" class="mono">—</dd></div>
-                <div><dt>Диск контейнеров</dt><dd id="inf-disk" class="mono">—</dd></div>
-                <div><dt>Хранилище</dt><dd id="inf-dir" class="mono">—</dd></div>
-                <div><dt>Хэширование</dt><dd>scrypt (16384)</dd></div>
-                <div><dt>Изоляция</dt><dd>user: botdactyl</dd></div>
-              </dl>
+            <div class="surface-box form-stack">
+              <div class="box-head">
+                <span class="micro-label">ДВУХФАКТОРНАЯ ЗАЩИТА (2FA TOTP)</span>
+                <span class="state-chip"><i class="s-dot" id="totp-dot"></i><span id="totp-state">Выкл</span></span>
+              </div>
+              <p class="sub-note">Поддерживаются Google Authenticator, Aegis, Bitwarden и другие TOTP-приложения.</p>
+              <div id="totp-setup-box" class="form-stack hidden">
+                <label class="field"><span>Секрет (Base32)</span><input type="text" id="totp-secret" class="mono" readonly></label>
+                <label class="field"><span>URI (otpauth://)</span><input type="text" id="totp-uri" class="mono" readonly></label>
+                <label class="field"><span>Подтвердите 6-значным кодом</span><input type="text" id="totp-code" class="mono" placeholder="123456"></label>
+                <div><button type="button" class="pill-cta sm" id="btn-2fa-enable"><span>Включить 2FA</span><span class="arrow">↗</span></button></div>
+              </div>
+              <div id="totp-backup-box" class="form-stack hidden">
+                <span class="micro-label">РЕЗЕРВНЫЕ КОДЫ (СОХРАНИТЕ СЕЙЧАС)</span>
+                <pre id="totp-backup-codes" class="console mono" style="min-height:90px;"></pre>
+              </div>
+              <div id="totp-disable-box" class="form-stack hidden">
+                <label class="field"><span>Текущий пароль</span><input type="password" id="totp-dis-pw"></label>
+                <label class="field"><span>Код 2FA или резервный код</span><input type="text" id="totp-dis-code" class="mono"></label>
+                <div><button type="button" class="outline-btn danger sm" id="btn-2fa-disable">Отключить 2FA</button></div>
+              </div>
+              <div class="inline-actions wrap">
+                <button type="button" class="outline-btn accent sm" id="btn-2fa-setup">Настроить 2FA</button>
+              </div>
+              <div id="totp-msg" class="alert hidden"></div>
+            </div>
+          </div>
+
+          <div class="surface-box">
+            <div class="box-head">
+              <span class="micro-label">АКТИВНЫЕ СЕССИИ</span>
+              <button type="button" class="outline-btn sm" id="btn-revoke-others">Завершить остальные</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>IP</th><th>Клиент</th><th>Создана</th><th class="num">Действие</th></tr></thead>
+                <tbody id="sessions-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="surface-box">
+            <div class="box-head"><span class="micro-label">СВОДКА БЕЗОПАСНОСТИ</span></div>
+            <dl class="kv-grid">
+              <div><dt>Пользователь</dt><dd id="inf-user" class="mono">—</dd></div>
+              <div><dt>Активных сессий</dt><dd id="inf-sess" class="mono">—</dd></div>
+              <div><dt>Домен</dt><dd id="inf-dom" class="mono">—</dd></div>
+              <div><dt>IPv4</dt><dd id="inf-ip" class="mono">—</dd></div>
+              <div><dt>Диск контейнеров</dt><dd id="inf-disk" class="mono">—</dd></div>
+              <div><dt>Хранилище</dt><dd id="inf-dir" class="mono">—</dd></div>
+              <div><dt>Хэширование</dt><dd>scrypt (16384)</dd></div>
+              <div><dt>Изоляция</dt><dd>user: bd-&lt;id&gt; (systemd)</dd></div>
+            </dl>
+          </div>
+
+          <div class="surface-box">
+            <div class="box-head"><span class="micro-label">ЖУРНАЛ АУДИТА</span></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Время</th><th>Кто</th><th>Действие</th><th>Цель</th><th>IP</th></tr></thead>
+                <tbody id="audit-tbody"></tbody>
+              </table>
             </div>
           </div>
         </section>
