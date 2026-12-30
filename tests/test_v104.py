@@ -17,11 +17,12 @@ from updater import is_newer_version, read_current_version  # noqa: E402
 
 class Release104Tests(unittest.TestCase):
     def test_version_104_and_changelog(self) -> None:
-        self.assertEqual(read_current_version(ROOT), "1.0.4")
+        from updater import parse_semver
+        self.assertGreaterEqual(parse_semver(read_current_version(ROOT)), parse_semver("1.0.4"))
         self.assertTrue(is_newer_version("1.0.4", "1.0.3"))
         self.assertIn("## [1.0.4]", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
 
-    def test_small_font_bundle_and_light_cursor_vars(self) -> None:
+    def test_small_font_bundle_and_theme_anim(self) -> None:
         for route in ("/fonts/botdactyl-small-cyr.woff2", "/fonts/botdactyl-small-lat.woff2"):
             self.assertIn(route, server.STATIC_FILES)
             fn, ctype = server.STATIC_FILES[route]
@@ -31,8 +32,6 @@ class Release104Tests(unittest.TestCase):
 
         css = (ROOT / "botdactyl" / "static" / "styles.css").read_text(encoding="utf-8")
         self.assertIn('font-family: "BotDactyl Small"', css)
-        self.assertIn("--cursor-dot:", css)
-        self.assertIn("--cursor-ring:", css)
         self.assertIn("html.theme-anim", css)
 
         html = (ROOT / "botdactyl" / "static" / "index.html").read_text(encoding="utf-8")

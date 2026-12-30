@@ -62,7 +62,7 @@
   function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
   function toast(msg, err = false) {
     const t = $("toast"); t.textContent = msg;
-    t.style.borderColor = err ? css("--err") : "rgba(255,255,255,0.22)";
+    t.style.borderColor = err ? css("--err") : css("--border-strong");
     t.classList.remove("hidden");
     clearTimeout(state.toastTimer);
     state.toastTimer = setTimeout(() => t.classList.add("hidden"), 2500);
@@ -82,50 +82,6 @@
       throw err;
     }
     return d;
-  }
-
-  // Smooth custom cursor with rAF lerp damping (desktop fine pointer only)
-  function initCustomCursor() {
-    const fine = window.matchMedia && window.matchMedia("(pointer: fine)").matches;
-    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (!fine || reduced) return;
-    const dot = $("cur-dot"), ring = $("cur-ring");
-    if (!dot || !ring) return;
-    document.body.classList.add("has-cursor");
-
-    let tx = -100, ty = -100, rx = -100, ry = -100;
-    let started = false;
-
-    const interactSel = "a, button, label, select, summary, .srv-row, .nav-item, .pill-cta, .outline-btn, .pwr-btn";
-    const textSel = "input[type=text], input[type=password], input[type=url], input[type=search], input[type=number], input[type=email], textarea, [contenteditable=true]";
-
-    window.addEventListener("mousemove", (e) => {
-      tx = e.clientX; ty = e.clientY;
-      if (!started) { rx = tx; ry = ty; started = true; }
-      dot.classList.add("visible");
-      ring.classList.add("visible");
-      dot.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
-
-      const tgt = e.target;
-      const isText = tgt && tgt.closest && tgt.closest(textSel);
-      const isInt = tgt && tgt.closest && tgt.closest(interactSel);
-      dot.classList.toggle("text", Boolean(isText));
-      ring.classList.toggle("text", Boolean(isText));
-      dot.classList.toggle("hover", !isText && Boolean(isInt));
-      ring.classList.toggle("hover", !isText && Boolean(isInt));
-    }, { passive: true });
-
-    window.addEventListener("mousedown", () => ring.classList.add("down"));
-    window.addEventListener("mouseup", () => ring.classList.remove("down"));
-    document.addEventListener("mouseleave", () => { dot.classList.remove("visible"); ring.classList.remove("visible"); });
-
-    function tick() {
-      rx += (tx - rx) * 0.16;
-      ry += (ty - ry) * 0.16;
-      ring.style.transform = `translate3d(${rx.toFixed(1)}px, ${ry.toFixed(1)}px, 0)`;
-      requestAnimationFrame(tick);
-    }
-    requestAnimationFrame(tick);
   }
 
   window.BD = {
@@ -176,6 +132,7 @@
     $("login-view").classList.add("hidden");
     $("app-shell").classList.remove("hidden");
     $("side-user").textContent = user;
+    if ($("side-avatar")) $("side-avatar").textContent = (String(user || "A")[0] || "A").toUpperCase();
     if ($("side-role")) $("side-role").textContent = state.role;
     setVersion(meta.version || "");
     $("set-user").value = user;
@@ -567,7 +524,7 @@
       }
     } else if (res.status === "no_releases") {
       box.className = "alert";
-      box.style.borderColor = "rgba(255,255,255,0.14)";
+      box.style.borderColor = css("--border-strong");
       box.style.color = "var(--text-2)";
       box.textContent = res.message || "Опубликованных релизов нет";
       dot.className = "s-dot";
@@ -602,11 +559,15 @@
       b.className = clamped >= 90 ? "err" : clamped >= 75 ? "warn" : baseCls;
     };
     setBar("cpu-bar", d.cpu.percent, "m-a");
+    if ($("side-cpu-val")) $("side-cpu-val").textContent = `${Math.round(d.cpu.percent)}%`;
+    setBar("side-cpu-bar", d.cpu.percent, "m-a");
 
     $("ram-val").textContent = d.memory.percent.toFixed(1);
     $("ram-meta").textContent = `${fmtBytes(d.memory.used, 1)} / ${fmtBytes(d.memory.total, 1)}`;
     $("ram-swap").textContent = d.memory.swap_total ? `${fmtBytes(d.memory.swap_used, 0)} / ${fmtBytes(d.memory.swap_total, 0)}` : "выключен";
     setBar("ram-bar", d.memory.percent, "m-b");
+    if ($("side-ram-val")) $("side-ram-val").textContent = `${Math.round(d.memory.percent)}%`;
+    setBar("side-ram-bar", d.memory.percent, "m-b");
 
     const dp = d.disk.primary;
     $("disk-val").textContent = dp.percent.toFixed(1);
@@ -689,7 +650,7 @@
     $("vps-pcount").textContent = String(list.length);
     for (const p of list) {
       const tr = el("tr");
-      tr.append(el("td", "mono", `${p.proto} ${p.port}`), el("td", "", p.service), el("td", "", p.scope === "public" ? "Публичный" : "Локальный"), el("td", "mono", p.address));
+      tr.append(el("td", "mono", `${p.proto} ${p.port}`), el("td", "", p.service), el("td", "", p.scope === "public" ? "Публ." : "Лок."), el("td", "mono", p.address));
       pt.appendChild(tr);
     }
   }
@@ -875,7 +836,6 @@
   }
 
   // Events
-  initCustomCursor();
   $("login-domain").textContent = location.host;
 
   $("login-form").onsubmit = async (e) => {
@@ -915,7 +875,10 @@
   $("side-nav").addEventListener("click", (e) => {
     const b = e.target.closest(".nav-item");
     if (!b) return;
-    if (b.dataset.tab) switchTab(b.dataset.tab);
+    if (b.dataset.tab) {
+      if (b.dataset.tab === "servers" && window.BD.closeInstanceIfOpen) window.BD.closeInstanceIfOpen();
+      switchTab(b.dataset.tab);
+    }
     else if (b.dataset.sub && window.BD.onInstanceSub) {
       document.querySelector(".sidebar").classList.remove("open");
       window.BD.onInstanceSub(b.dataset.sub);

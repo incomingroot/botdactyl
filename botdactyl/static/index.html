@@ -9,24 +9,42 @@
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <!-- Custom smooth cursor (enabled automatically on fine-pointer desktops) -->
-  <div id="cur-dot" class="cur-dot" aria-hidden="true"></div>
-  <div id="cur-ring" class="cur-ring" aria-hidden="true"></div>
+  <!-- iOS-inspired layered ambient wallpaper (100% CSS, zero external requests) -->
+  <div class="ios-bg" aria-hidden="true">
+    <div class="ios-orb ios-orb-1"></div>
+    <div class="ios-orb ios-orb-2"></div>
+    <div class="ios-orb ios-orb-3"></div>
+    <div class="ios-orb ios-orb-4"></div>
+    <div class="ios-sheen"></div>
+  </div>
 
   <!-- Loading Gate -->
   <div id="boot-screen" class="boot-screen">
+    <div class="boot-mark">
+      <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 2.5l8 4.6v9.8L12 21.5 4 16.9V7.1L12 2.5z"/>
+        <path d="M4 7.1l8 4.6 8-4.6M12 11.7v9.8"/>
+      </svg>
+    </div>
     <div class="boot-line"></div>
   </div>
 
   <!-- Login View -->
   <div id="login-view" class="login-wrap hidden">
     <div class="login-shell">
-      <div class="hero-card login-hero">
-        <span class="micro-label">ДОСТУП К ПАНЕЛИ</span>
-        <h1 class="hero-title">BotDactyl <span class="pastel">control panel</span></h1>
-      </div>
-      <div class="panel-card login-body">
-        <p class="lead-text" id="login-domain">Панель управления ботами и VPS</p>
+      <div class="glass-card login-card">
+        <div class="login-brand">
+          <div class="brand-badge lg" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2.5l8 4.6v9.8L12 21.5 4 16.9V7.1L12 2.5z"/>
+              <path d="M4 7.1l8 4.6 8-4.6M12 11.7v9.8"/>
+            </svg>
+          </div>
+          <div>
+            <h1 class="login-title">BotDactyl</h1>
+            <p class="sub-note" id="login-domain">Панель управления ботами и VPS</p>
+          </div>
+        </div>
         <form id="login-form" class="form-stack" autocomplete="on">
           <label class="field">
             <span>Логин</span>
@@ -41,145 +59,239 @@
             <input type="text" id="login-totp" class="mono" autocomplete="one-time-code" placeholder="123456">
           </label>
           <div id="login-error" class="alert alert-err hidden" role="alert"></div>
-          <button type="submit" class="pill-cta" id="login-submit">
+          <button type="submit" class="btn-primary full" id="login-submit">
             <span>Войти в панель</span>
-            <span class="arrow">↗</span>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
           </button>
         </form>
       </div>
     </div>
   </div>
 
-  <!-- Main Workspace Layout (Fixed 3-Block Sidebar + Editorial Content Column) -->
+  <!-- Main Workspace Layout (Wide Remnawave-style Left Sidebar + Open Main Canvas) -->
   <div id="app-shell" class="layout hidden">
-    <!-- Left Sidebar -->
+    <!-- Unified Left Sidebar -->
     <aside class="sidebar">
-      <!-- Block 1: Metadata Card -->
-      <div class="side-card meta-card">
-        <div class="meta-head-row">
-          <div class="micro-label" id="side-brand">BOTDACTYL</div>
-          <div class="inline-actions" style="gap:5px;">
-            <button type="button" class="kbd-trigger mono" id="btn-cmdk" title="Быстрый переход (Ctrl+K)">Ctrl+K</button>
-            <button type="button" class="theme-btn icon-only" id="btn-theme" title="Переключить тему (Alt+T)">
-              <span class="theme-icon" id="theme-icon" aria-hidden="true">☀</span>
-              <span class="sr-only" id="theme-label">Светлая тема</span>
+      <div class="side-shell">
+        <!-- Brand Header -->
+        <div class="side-brand-row">
+          <div class="brand-lockup">
+            <div class="brand-badge" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2.5l8 4.6v9.8L12 21.5 4 16.9V7.1L12 2.5z"/>
+                <path d="M4 7.1l8 4.6 8-4.6M12 11.7v9.8"/>
+              </svg>
+            </div>
+            <div class="brand-meta">
+              <div class="brand-name" id="side-brand">BOTDACTYL</div>
+              <button type="button" class="ver-pill mono" id="side-ver" title="Открыть раздел обновлений">v—</button>
+            </div>
+          </div>
+          <button type="button" class="icon-btn" id="btn-theme" title="Переключить тему (Alt+T)">
+            <span class="theme-icon" id="theme-icon" aria-hidden="true">☀</span>
+            <span class="sr-only" id="theme-label">Светлая тема</span>
+          </button>
+        </div>
+
+        <!-- Quick Command Palette Search -->
+        <button type="button" class="side-search" id="btn-cmdk" title="Быстрый переход (Ctrl+K)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          <span class="side-search-lbl">Быстрый поиск…</span>
+          <kbd class="kbd-chip mono">Ctrl K</kbd>
+        </button>
+
+        <!-- Navigation -->
+        <nav class="side-nav-wrap" aria-label="Навигация">
+          <div class="nav-scroll" id="side-nav">
+            <div class="nav-group-label">УПРАВЛЕНИЕ</div>
+            <button type="button" class="nav-item active" data-tab="servers">
+              <svg class="nav-ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/>
+                <rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>
+              </svg>
+              <span class="nav-title">Серверы и боты</span>
+              <span class="nav-badge mono" id="side-srv-count">0</span>
+            </button>
+            <button type="button" class="nav-item" data-tab="vps">
+              <svg class="nav-ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 12h4l2.5-7 5 14 2.5-7H21"/>
+              </svg>
+              <span class="nav-title">Состояние VPS</span>
+            </button>
+            <button type="button" class="nav-item" data-tab="settings">
+              <svg class="nav-ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+              </svg>
+              <span class="nav-title">Настройки панели</span>
+            </button>
+
+            <div id="nav-quick-list" class="nav-quick-list"></div>
+          </div>
+        </nav>
+
+        <!-- Sidebar Bottom: Live Node Card + Operator Profile -->
+        <div class="side-footer">
+          <div class="side-node-card">
+            <div class="side-node-top">
+              <span class="side-node-host truncate mono" id="side-host">—</span>
+              <span id="side-conn" class="meta-status"><i class="s-dot" id="conn-dot"></i><span id="conn-text">Подкл…</span></span>
+            </div>
+            <div class="side-mini-meters">
+              <div class="mini-meter-row">
+                <span>CPU</span>
+                <div class="meter slim"><i class="m-a" id="side-cpu-bar"></i></div>
+                <strong class="mono" id="side-cpu-val">0%</strong>
+              </div>
+              <div class="mini-meter-row">
+                <span>RAM</span>
+                <div class="meter slim"><i class="m-b" id="side-ram-bar"></i></div>
+                <strong class="mono" id="side-ram-val">0%</strong>
+              </div>
+            </div>
+            <div class="side-node-foot">
+              <span class="sub-note">Аптайм</span>
+              <span class="mono side-up-val" id="side-uptime">—</span>
+            </div>
+          </div>
+
+          <div class="side-user-bar">
+            <div class="user-avatar mono" id="side-avatar">A</div>
+            <div class="user-meta">
+              <strong id="side-user">admin</strong>
+              <span class="sub-note" id="side-role">admin</span>
+            </div>
+            <button type="button" class="icon-btn subtle" id="btn-logout" title="Выйти">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/>
+              </svg>
             </button>
           </div>
         </div>
-        <dl class="meta-rows">
-          <div>
-            <dt>Хост</dt>
-            <dd id="side-host" class="truncate">—</dd>
-          </div>
-          <div>
-            <dt>Состояние</dt>
-            <dd id="side-conn" class="meta-status"><i class="s-dot" id="conn-dot"></i><span id="conn-text">Подключение</span></dd>
-          </div>
-          <div>
-            <dt>Аптайм</dt>
-            <dd id="side-uptime">—</dd>
-          </div>
-          <div>
-            <dt>Версия</dt>
-            <dd class="operator-row">
-              <button type="button" class="ver-pill mono" id="side-ver" title="Открыть раздел обновлений">v—</button>
-              <span class="sub-note" id="side-role">admin</span>
-            </dd>
-          </div>
-          <div>
-            <dt>Оператор</dt>
-            <dd class="operator-row">
-              <span id="side-user">admin</span>
-              <button type="button" class="text-action" id="btn-logout" title="Выйти">выйти</button>
-            </dd>
-          </div>
-        </dl>
       </div>
-
-      <!-- Block 2: Numbered Scrollable Navigation -->
-      <nav class="side-card nav-card" aria-label="Навигация">
-        <div class="nav-scroll" id="side-nav">
-          <div class="nav-group-label">ПАНЕЛЬ</div>
-          <button type="button" class="nav-item active" data-tab="servers">
-            <span class="nav-num">01</span>
-            <span class="nav-title">Серверы и контейнеры</span>
-          </button>
-          <button type="button" class="nav-item" data-tab="vps">
-            <span class="nav-num">02</span>
-            <span class="nav-title">Состояние VPS</span>
-          </button>
-          <button type="button" class="nav-item" data-tab="settings">
-            <span class="nav-num">03</span>
-            <span class="nav-title">Настройки панели</span>
-          </button>
-
-          <div id="nav-quick-list" class="nav-quick-list"></div>
-        </div>
-      </nav>
     </aside>
 
-    <!-- Mobile Top Bar -->
+    <!-- Mobile Header -->
     <div class="mobile-bar">
-      <strong>BotDactyl</strong>
+      <div class="brand-lockup">
+        <div class="brand-badge sm" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2.5l8 4.6v9.8L12 21.5 4 16.9V7.1L12 2.5z"/>
+          </svg>
+        </div>
+        <strong>BotDactyl</strong>
+      </div>
       <div class="inline-actions">
-        <button type="button" class="theme-btn sm" id="mobile-theme-btn" title="Переключить тему">◐</button>
-        <button type="button" class="pill-cta sm" id="mobile-menu-btn">Меню</button>
+        <button type="button" class="icon-btn" id="mobile-theme-btn" title="Переключить тему">◐</button>
+        <button type="button" class="outline-btn sm" id="mobile-menu-btn">Меню</button>
       </div>
     </div>
 
-    <!-- Main Content Column (pure content, panel lives strictly on the left) -->
+    <!-- Main Content Area (wide, calm, Remnawave layout) -->
     <main class="main-col">
 
       <!-- ==================== TAB: SERVERS ==================== -->
       <div id="tab-servers" class="view-panel active">
         <!-- List View -->
         <div id="srv-list-view" class="content-flow">
-          <div class="hero-card">
-            <h1 class="hero-title">Управление <span class="pastel">ботами на VPS</span></h1>
-          </div>
-          <p class="lead-text" id="srv-lead">Изолированные Python-контейнеры: свой код, файлы, окружение и живая консоль.</p>
-
-          <div class="section-head">
+          <header class="page-head">
             <div>
-              <h2>01. Список контейнеров</h2>
-              <p class="sub-note" id="srv-meta-line">Всего: 0 · Запущено: 0 · Сбоев: 0 · Ресурсы: 0 МБ</p>
+              <h1 class="page-title">Серверы и контейнеры</h1>
+              <p class="page-sub" id="srv-lead">Изолированные Python-контейнеры: свой код, файлы, окружение и живая консоль.</p>
             </div>
             <div class="inline-actions wrap">
               <button type="button" class="outline-btn sm" id="btn-bulk-start">Запустить все</button>
               <button type="button" class="outline-btn sm" id="btn-bulk-stop">Остановить все</button>
-              <button type="button" class="outline-btn" id="btn-srv-refresh">Обновить</button>
-              <button type="button" class="outline-btn accent" id="btn-open-create">Создать сервер ↗</button>
+              <button type="button" class="outline-btn sm" id="btn-srv-refresh">Обновить</button>
+              <button type="button" class="btn-primary sm" id="btn-open-create">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                <span>Создать сервер</span>
+              </button>
+            </div>
+          </header>
+
+          <!-- Remnawave-style KPI Summary Strip -->
+          <div class="metrics-strip kpi-strip">
+            <div class="strip-item kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-lbl">Контейнеры</span>
+                <span class="kpi-ico c-cyan" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg>
+                </span>
+              </div>
+              <strong class="mono kpi-val" id="srv-kpi-total">0</strong>
+              <small id="srv-kpi-total-sub">Запущено: 0 · Сбоев: 0</small>
+            </div>
+            <div class="strip-item kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-lbl">Онлайн сейчас</span>
+                <span class="kpi-ico c-ok" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 7-6-14-3 7H2"/></svg>
+                </span>
+              </div>
+              <strong class="mono kpi-val" id="srv-kpi-run">0</strong>
+              <div class="meter"><i class="m-d" id="srv-kpi-run-bar"></i></div>
+            </div>
+            <div class="strip-item kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-lbl">Память ботов</span>
+                <span class="kpi-ico c-violet" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>
+                </span>
+              </div>
+              <strong class="mono kpi-val" id="srv-kpi-ram">0 МБ</strong>
+              <small id="srv-kpi-ram-sub">Потребление всех контейнеров</small>
+            </div>
+            <div class="strip-item kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-lbl">Диск ботов</span>
+                <span class="kpi-ico c-amber" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.66 3.58 3 8 3s8-1.34 8-3V6M4 12v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>
+                </span>
+              </div>
+              <strong class="mono kpi-val" id="srv-kpi-disk">0 МБ</strong>
+              <small id="srv-kpi-disk-sub">Файлы, логи и venv</small>
             </div>
           </div>
 
-          <div class="srv-toolbar">
-            <input type="search" class="slim-input wide" id="srv-search" placeholder="Поиск контейнера по имени или ID…">
-            <div class="seg" id="srv-status-filter">
-              <button type="button" class="active" data-st="all">Все</button>
-              <button type="button" data-st="running">Online</button>
-              <button type="button" data-st="offline">Offline</button>
-              <button type="button" data-st="crashed">Сбои</button>
+          <!-- Unified Container Table Surface -->
+          <div class="surface-box srv-panel">
+            <div class="srv-toolbar">
+              <div class="srv-toolbar-left">
+                <input type="search" class="slim-input wide" id="srv-search" placeholder="Поиск по имени, ID или команде…">
+                <p class="sub-note" id="srv-meta-line">Всего: 0 · Запущено: 0 · Сбоев: 0 · Ресурсы: 0 МБ</p>
+              </div>
+              <div class="seg" id="srv-status-filter">
+                <button type="button" class="active" data-st="all">Все</button>
+                <button type="button" data-st="running">Online</button>
+                <button type="button" data-st="offline">Offline</button>
+                <button type="button" data-st="crashed">Сбои</button>
+              </div>
             </div>
-          </div>
 
-          <div id="srv-list" class="surface-box list-box hidden"></div>
+            <div id="srv-list" class="list-box hidden"></div>
 
-          <div id="srv-empty" class="surface-box empty-box">
-            <p class="empty-copy">Пока не создано ни одного контейнера. Нажми «Создать сервер», загрузи свой <code>bot.py</code>, архив <code>.zip</code> или клонируй репозиторий по HTTPS, задай команду запуска и нажми <strong>Start</strong>.</p>
+            <div id="srv-empty" class="empty-box">
+              <div class="empty-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+                  <path d="M12 2.5l8 4.6v9.8L12 21.5 4 16.9V7.1L12 2.5z"/><path d="M4 7.1l8 4.6 8-4.6M12 11.7v9.8"/>
+                </svg>
+              </div>
+              <p class="empty-copy">Пока не создано ни одного контейнера. Нажми «Создать сервер», загрузи свой <code>bot.py</code>, архив <code>.zip</code> или клонируй репозиторий по HTTPS, задай команду запуска и нажми <strong>Start</strong>.</p>
+            </div>
           </div>
         </div>
 
         <!-- Instance Detail View -->
         <div id="srv-detail-view" class="content-flow hidden">
-          <div class="hero-card hero-compact">
-            <div class="hero-meta-row">
-              <button type="button" class="crumb-back" id="btn-back">← Все серверы</button>
-              <span class="state-chip" id="sd-status"><i class="s-dot"></i><span>Offline</span></span>
+          <div class="surface-box detail-head-card">
+            <div class="detail-head-left">
+              <div class="hero-meta-row">
+                <button type="button" class="crumb-back" id="btn-back">← Все серверы</button>
+                <span class="state-chip" id="sd-status"><i class="s-dot"></i><span>Offline</span></span>
+              </div>
+              <h1 class="page-title"><span id="sd-name">Server</span> <span class="title-accent" id="sd-subhead">console</span></h1>
+              <p class="sub-note mono" id="sd-id">—</p>
             </div>
-            <h1 class="hero-title"><span id="sd-name">Server</span> <span class="pastel" id="sd-subhead">console</span></h1>
-          </div>
-          <div class="detail-meta-bar">
-            <p class="sub-note mono" id="sd-id">—</p>
             <div class="power-row">
               <button type="button" class="pwr-btn start" id="pwr-start">Start</button>
               <button type="button" class="pwr-btn restart" id="pwr-restart">Restart</button>
@@ -190,7 +302,7 @@
 
           <div id="sd-err" class="alert alert-err hidden"></div>
 
-          <!-- Inline subnav (mirrors sidebar 04–08) -->
+          <!-- Remnawave Pill Subnav -->
           <div class="inline-tabs" id="srv-subnav">
             <button type="button" class="it-btn active" data-sub="console">Console</button>
             <button type="button" class="it-btn" data-sub="files">Files</button>
@@ -231,7 +343,7 @@
               </div>
               <pre id="console-out" class="console mono"></pre>
             </div>
-            <div class="surface-box" style="margin-top:16px;">
+            <div class="surface-box">
               <div class="box-head">
                 <span class="micro-label">ИСТОРИЯ РЕСУРСОВ БОТА (CPU / RAM)</span>
                 <div class="seg" id="inst-range">
@@ -295,7 +407,7 @@
                 <div class="inline-actions wrap">
                   <span class="sub-note">Ctrl+S · Ctrl+/</span>
                   <a class="outline-btn sm" id="ed-dl" href="#" download>Скачать</a>
-                  <button type="button" class="outline-btn accent sm" id="ed-save">Сохранить</button>
+                  <button type="button" class="btn-primary sm" id="ed-save">Сохранить</button>
                 </div>
               </div>
               <div class="ide-shell">
@@ -327,7 +439,7 @@
                   <span class="micro-label">КОМАНДА ЗАПУСКА И ЛИМИТЫ</span>
                   <p class="sub-note">Запускается внутри <code>/app</code> с подстановкой виртуального окружения <code>venv</code>.</p>
                 </div>
-                <button type="button" class="pill-cta sm" id="su-save"><span>Сохранить Startup</span><span class="arrow">↗</span></button>
+                <button type="button" class="btn-primary sm" id="su-save"><span>Сохранить Startup</span></button>
               </div>
               <div class="split-2">
                 <label class="field">
@@ -354,7 +466,7 @@
                   <span class="micro-label">ЗАВИСИМОСТИ PYTHON</span>
                   <p class="sub-note">Окружение: <strong id="su-venv">Системный Python 3</strong> · Вывод <code>pip install</code> смотри в <strong>Console</strong>.</p>
                 </div>
-                <button type="button" class="pill-cta sm" id="su-install"><span>Установить пакеты</span><span class="arrow">↗</span></button>
+                <button type="button" class="btn-primary sm" id="su-install"><span>Установить пакеты</span></button>
               </div>
               <textarea id="su-reqs" class="mono" rows="6" placeholder="aiogram>=3.13,<4&#10;aiohttp>=3.10"></textarea>
             </div>
@@ -443,7 +555,7 @@
                 <textarea id="env-raw-area" class="code-area mono" rows="10" placeholder="BOT_TOKEN=123456:ABC...&#10;DEBUG=0&#10;LOG_LEVEL=INFO" spellcheck="false"></textarea>
               </div>
               <div class="inline-actions wrap">
-                <button type="button" class="pill-cta sm" id="env-save"><span>Сохранить .env</span><span class="arrow">↗</span></button>
+                <button type="button" class="btn-primary sm" id="env-save"><span>Сохранить .env</span></button>
               </div>
             </div>
           </section>
@@ -459,7 +571,7 @@
                   <label class="field"><span>ID контейнера</span><input type="text" id="is-meta-id" class="mono" readonly></label>
                   <label class="field"><span>Версия Python</span><input type="text" id="is-meta-py" class="mono" readonly></label>
                 </div>
-                <div><button type="button" class="pill-cta sm" id="is-save"><span>Сохранить изменения</span><span class="arrow">↗</span></button></div>
+                <div><button type="button" class="btn-primary sm" id="is-save"><span>Сохранить изменения</span></button></div>
               </div>
 
               <div class="surface-box form-stack">
@@ -498,40 +610,60 @@
 
       <!-- ==================== TAB: VPS ==================== -->
       <div id="tab-vps" class="view-panel hidden content-flow">
-        <div class="hero-card">
-          <h1 class="hero-title">Телеметрия <span class="pastel">сервера VPS</span></h1>
-        </div>
-        <div class="detail-meta-bar">
-          <p class="lead-text" id="vps-updated">Ожидание данных…</p>
+        <header class="page-head">
+          <div>
+            <h1 class="page-title">Телеметрия VPS</h1>
+            <p class="page-sub" id="vps-updated">Ожидание данных…</p>
+          </div>
           <div class="inline-actions wrap">
             <button type="button" class="outline-btn sm" id="vps-export">Экспорт JSON</button>
             <button type="button" class="outline-btn sm" id="vps-pause">Пауза</button>
-            <button type="button" class="outline-btn accent sm" id="vps-refresh">Обновить</button>
+            <button type="button" class="btn-primary sm" id="vps-refresh">Обновить</button>
           </div>
-        </div>
+        </header>
 
-        <div class="metrics-strip">
-          <div class="strip-item">
-            <span>Процессор</span>
-            <strong class="mono"><span id="cpu-val">0.0</span>%</strong>
+        <div class="metrics-strip kpi-strip">
+          <div class="strip-item kpi-card">
+            <div class="kpi-top">
+              <span class="kpi-lbl">Процессор</span>
+              <span class="kpi-ico c-cyan" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
+              </span>
+            </div>
+            <strong class="mono kpi-val"><span id="cpu-val">0.0</span>%</strong>
             <div class="meter"><i class="m-a" id="cpu-bar"></i></div>
             <small id="cpu-meta">User 0% · Sys 0% · I/O 0%</small>
           </div>
-          <div class="strip-item">
-            <span>Память RAM</span>
-            <strong class="mono"><span id="ram-val">0.0</span>%</strong>
+          <div class="strip-item kpi-card">
+            <div class="kpi-top">
+              <span class="kpi-lbl">Память RAM</span>
+              <span class="kpi-ico c-violet" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 17v2M12 17v2M17 17v2M7 11h2M11 11h2M15 11h2"/></svg>
+              </span>
+            </div>
+            <strong class="mono kpi-val"><span id="ram-val">0.0</span>%</strong>
             <div class="meter"><i class="m-b" id="ram-bar"></i></div>
             <small id="ram-meta">—</small>
           </div>
-          <div class="strip-item">
-            <span>Диск (/)</span>
-            <strong class="mono"><span id="disk-val">0.0</span>%</strong>
+          <div class="strip-item kpi-card">
+            <div class="kpi-top">
+              <span class="kpi-lbl">Диск (/)</span>
+              <span class="kpi-ico c-amber" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.66 3.58 3 8 3s8-1.34 8-3V6M4 12v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>
+              </span>
+            </div>
+            <strong class="mono kpi-val"><span id="disk-val">0.0</span>%</strong>
             <div class="meter"><i class="m-c" id="disk-bar"></i></div>
             <small id="disk-meta">—</small>
           </div>
-          <div class="strip-item">
-            <span>Сеть (<span id="net-if">ens3</span>)</span>
-            <strong class="mono" id="net-rx">↓ 0 B/s</strong>
+          <div class="strip-item kpi-card">
+            <div class="kpi-top">
+              <span class="kpi-lbl">Сеть (<span id="net-if">ens3</span>)</span>
+              <span class="kpi-ico c-ok" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 3v12M8 11l4 4 4-4M4 19h16"/></svg>
+              </span>
+            </div>
+            <strong class="mono kpi-val" id="net-rx">↓ 0 B/s</strong>
             <div class="meter"><i class="m-d" id="net-bar"></i></div>
             <small id="net-meta">—</small>
           </div>
@@ -577,7 +709,7 @@
           <div class="surface-box">
             <div class="box-head">
               <span class="micro-label">СЛУЖБЫ SYSTEMD</span>
-              <div class="inline-actions">
+              <div class="inline-actions wrap">
                 <div class="seg" id="svc-filter">
                   <button type="button" class="active" data-s="all">Все</button>
                   <button type="button" data-s="active">Active</button>
@@ -637,10 +769,12 @@
 
       <!-- ==================== TAB: SETTINGS ==================== -->
       <div id="tab-settings" class="view-panel hidden content-flow">
-        <div class="hero-card">
-          <h1 class="hero-title">Параметры <span class="pastel">панели</span></h1>
-        </div>
-        <p class="lead-text">Общие параметры, безопасность, уведомления, бэкапы и обновления системы.</p>
+        <header class="page-head">
+          <div>
+            <h1 class="page-title">Настройки панели</h1>
+            <p class="page-sub">Общие параметры, безопасность, уведомления, бэкапы и обновления системы.</p>
+          </div>
+        </header>
 
         <div class="inline-tabs" id="settings-subnav">
           <button type="button" class="it-btn active" data-setsub="general">Общие</button>
@@ -664,7 +798,7 @@
                 </select>
               </label>
             </div>
-            <label class="field">
+            <label class="field" style="max-width:420px;">
               <span>Часовой пояс</span>
               <select id="gen-tz">
                 <option value="UTC">UTC</option>
@@ -676,7 +810,7 @@
               </select>
             </label>
             <div id="gen-msg" class="alert hidden"></div>
-            <div><button type="submit" class="pill-cta sm"><span>Сохранить настройки</span><span class="arrow">↗</span></button></div>
+            <div><button type="submit" class="btn-primary sm"><span>Сохранить настройки</span></button></div>
           </form>
         </section>
 
@@ -689,7 +823,7 @@
                 <span class="micro-label">УЧЁТНАЯ ЗАПИСЬ</span>
                 <p class="sub-note">Смена логина и пароля администратора. При смене пароля прочие сессии завершаются автоматически.</p>
               </div>
-              <button type="submit" class="pill-cta sm"><span>Обновить доступ</span><span class="arrow">↗</span></button>
+              <button type="submit" class="btn-primary sm"><span>Обновить доступ</span></button>
             </div>
             <div class="split-2">
               <label class="field"><span>Текущий пароль</span><input type="password" id="set-cur" required></label>
@@ -717,7 +851,7 @@
                 <label class="field"><span>Подтвердите 6-значным кодом</span><input type="text" id="totp-code" class="mono" placeholder="123456"></label>
               </div>
               <label class="field"><span>URI (otpauth://)</span><input type="text" id="totp-uri" class="mono" readonly></label>
-              <div><button type="button" class="pill-cta sm" id="btn-2fa-enable"><span>Включить 2FA</span><span class="arrow">↗</span></button></div>
+              <div><button type="button" class="btn-primary sm" id="btn-2fa-enable"><span>Включить 2FA</span></button></div>
             </div>
             <div id="totp-backup-box" class="form-stack hidden">
               <span class="micro-label">РЕЗЕРВНЫЕ КОДЫ (СОХРАНИТЕ СЕЙЧАС)</span>
@@ -859,7 +993,7 @@
               </div>
               <div class="inline-actions wrap">
                 <button type="button" class="outline-btn accent sm" id="btn-nt-test">Отправить тест</button>
-                <button type="button" class="pill-cta sm" id="btn-nt-save"><span>Сохранить</span><span class="arrow">↗</span></button>
+                <button type="button" class="btn-primary sm" id="btn-nt-save"><span>Сохранить</span></button>
               </div>
             </div>
             <div class="inline-actions wrap">
@@ -883,7 +1017,7 @@
               <div class="inline-actions wrap">
                 <span class="state-chip"><i class="s-dot" id="bk-dot"></i><span id="bk-state">Вручную</span></span>
                 <button type="button" class="outline-btn accent sm" id="btn-bk-now">Создать копию</button>
-                <button type="button" class="pill-cta sm" id="btn-bk-save"><span>Сохранить</span><span class="arrow">↗</span></button>
+                <button type="button" class="btn-primary sm" id="btn-bk-save"><span>Сохранить</span></button>
               </div>
             </div>
             <label class="chk"><input type="checkbox" id="bk-on"><span>Автоматические бэкапы по расписанию</span></label>
@@ -928,8 +1062,8 @@
               </div>
               <div class="inline-actions wrap">
                 <span class="state-chip"><i class="s-dot" id="upd-dot"></i><span id="sys-cur-ver" class="mono">v—</span></span>
-                <button type="button" class="outline-btn accent" id="btn-check-updates">Проверить обновления</button>
-                <button type="button" class="pill-cta sm hidden" id="btn-install-update"><span>Обновить</span><span class="arrow">↗</span></button>
+                <button type="button" class="outline-btn accent sm" id="btn-check-updates">Проверить обновления</button>
+                <button type="button" class="btn-primary sm hidden" id="btn-install-update"><span>Обновить</span></button>
               </div>
             </div>
 
@@ -938,13 +1072,11 @@
               <span class="sub-note mono hidden" id="upd-cur">v—</span>
             </div>
 
-            <!-- Rendered release changelog directly in flow (not cramped in a corner console box) -->
             <div id="upd-notes-wrap" class="upd-changelog hidden">
               <div class="micro-label" id="upd-notes-title">ЧТО ИЗМЕНИЛОСЬ</div>
               <div id="upd-notes" class="upd-notes-body"></div>
             </div>
 
-            <!-- Clean update progress banner + collapsible technical log -->
             <div id="upd-progress-wrap" class="upd-progress hidden">
               <div class="box-head" style="margin-bottom:0;">
                 <div class="box-title-row">
@@ -976,7 +1108,7 @@
 
   <!-- Create Server Modal -->
   <div id="create-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="panel-card modal-card">
+    <div class="glass-card modal-card">
       <div class="box-head">
         <div>
           <span class="micro-label">НОВЫЙ КОНТЕЙНЕР</span>
@@ -1008,7 +1140,7 @@
         <div id="cm-err" class="alert alert-err hidden"></div>
         <div class="inline-actions end">
           <button type="button" class="outline-btn" id="cm-cancel">Отмена</button>
-          <button type="submit" class="pill-cta sm" id="cm-submit"><span>Создать</span><span class="arrow">↗</span></button>
+          <button type="submit" class="btn-primary sm" id="cm-submit"><span>Создать</span></button>
         </div>
       </form>
     </div>
@@ -1016,7 +1148,7 @@
 
   <!-- Command Palette (Ctrl+K) -->
   <div id="cmdk-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Быстрая навигация">
-    <div class="panel-card modal-card cmdk-card">
+    <div class="glass-card modal-card cmdk-card">
       <div class="cmdk-head">
         <input type="search" id="cmdk-input" placeholder="Перейти к боту, разделу или действию…" autocomplete="off">
         <button type="button" class="outline-btn sm" id="cmdk-close">Esc</button>

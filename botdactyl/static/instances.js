@@ -21,7 +21,7 @@
       })
     : {
         dirty: false,
-        setDocument(_p, c) { $("ed-area").value = c || ""; $("ed-area").style.color = "#e4e3ec"; },
+        setDocument(_p, c) { $("ed-area").value = c || ""; $("ed-area").style.color = getComputedStyle(document.documentElement).getPropertyValue("--console-text").trim(); },
         markSaved() { this.dirty = false; },
         setDirty(f) { this.dirty = Boolean(f); },
         getValue() { return $("ed-area").value; },
@@ -29,6 +29,7 @@
 
   B.getInstances = () => S.list;
   B.openInstanceById = (id, sub = "console") => openInstance(id, sub);
+  B.closeInstanceIfOpen = () => { if (S.id) closeInstance(); };
 
   function confirmDiscardEditor() {
     if (!S.editPath || !editor.dirty) return true;
@@ -206,6 +207,13 @@
       S.list = r.instances || [];
       const sum = r.summary || { total: 0, running: 0, crashed: 0, ram_bytes: 0, disk_bytes: 0 };
       $("srv-meta-line").textContent = `Всего: ${sum.total} · Запущено: ${sum.running} · Сбоев: ${sum.crashed} · ${B.fmtBytes(sum.ram_bytes, 1)} RAM / ${B.fmtBytes(sum.disk_bytes, 1)} диск`;
+      if ($("side-srv-count")) $("side-srv-count").textContent = String(sum.total);
+      if ($("srv-kpi-total")) $("srv-kpi-total").textContent = String(sum.total);
+      if ($("srv-kpi-total-sub")) $("srv-kpi-total-sub").textContent = `Запущено: ${sum.running} · Сбоев: ${sum.crashed}`;
+      if ($("srv-kpi-run")) $("srv-kpi-run").textContent = String(sum.running);
+      if ($("srv-kpi-run-bar")) $("srv-kpi-run-bar").style.width = sum.total ? `${Math.round((sum.running / sum.total) * 100)}%` : "0%";
+      if ($("srv-kpi-ram")) $("srv-kpi-ram").textContent = B.fmtBytes(sum.ram_bytes, 1);
+      if ($("srv-kpi-disk")) $("srv-kpi-disk").textContent = B.fmtBytes(sum.disk_bytes, 1);
       renderList();
       renderSidebarQuick();
       if (S.id) {
@@ -219,14 +227,18 @@
 
   function renderSidebarQuick() {
     const w = $("nav-quick-list"); w.textContent = "";
-    if (!S.list.length || S.id) return;
+    if (!S.list.length) return;
     w.appendChild(el("div", "nav-group-label", "КОНТЕЙНЕРЫ"));
-    S.list.forEach((s, idx) => {
-      const b = el("button", "nav-item");
+    S.list.forEach((s) => {
+      const [, dotCls] = stInfo(s.status);
+      const b = el("button", `nav-item${S.id === s.id ? " active" : ""}`);
       b.type = "button";
-      const num = String(idx + 4).padStart(2, "0");
-      b.append(el("span", "nav-num", num), el("span", "nav-title truncate", s.name));
-      b.onclick = () => openInstance(s.id);
+      const meta = s.status === "running" ? `${(s.cpu_percent || 0).toFixed(0)}%` : "off";
+      b.append(el("i", `s-dot ${dotCls}`), el("span", "nav-title truncate", s.name), el("span", "nav-bot-meta mono", meta));
+      b.onclick = () => {
+        if (!$("tab-servers").classList.contains("active")) B.switchTab("servers");
+        openInstance(s.id);
+      };
       w.appendChild(b);
     });
   }
@@ -249,13 +261,17 @@
     for (const s of filtered) {
       const [lbl, dotCls] = stInfo(s.status);
       const row = el("div", "srv-row");
-      row.appendChild(el("i", `s-dot ${dotCls}`));
+      const tile = el("div", `srv-tile ${dotCls}`);
+      tile.appendChild(el("i", `s-dot ${dotCls}`));
+      row.appendChild(tile);
       const t = el("div");
-      t.append(el("div", "srv-title", s.name), el("div", "srv-sub mono", `${s.id} · ${s.startup_cmd}`));
+      t.style.minWidth = "0";
+      t.append(el("div", "srv-title truncate", s.name), el("div", "srv-sub mono", `${s.id} · ${s.startup_cmd}`));
       const c1 = el("div", "srv-stat srv-hide-md"); c1.append(el("small", "", "CPU"), el("span", "mono", `${s.cpu_percent.toFixed(1)}%`));
       const c2 = el("div", "srv-stat srv-hide-md"); c2.append(el("small", "", "RAM"), el("span", "mono", B.fmtBytes(s.mem_bytes, 1)));
       const c3 = el("div", "srv-stat srv-hide-md"); c3.append(el("small", "", "Диск"), el("span", "mono", B.fmtBytes(s.disk_bytes, 1)));
       const acts = el("div", "srv-row-actions");
+      const pill = el("span", `srv-pill ${dotCls}`, lbl);
       const filesBtn = el("button", "outline-btn sm srv-hide-md", "Files");
       filesBtn.type = "button";
       filesBtn.onclick = (e) => { e.stopPropagation(); openInstance(s.id, "files"); };
@@ -266,7 +282,7 @@
         e.stopPropagation();
         try { await B.api(`/api/instances/${s.id}/${isRun ? "stop" : "start"}`, { method: "POST", json: {} }); refresh(); } catch (err) { B.toast(err.message, true); }
       };
-      acts.append(el("span", "srv-stat", lbl), filesBtn, qBtn);
+      acts.append(pill, filesBtn, qBtn);
       row.append(t, c1, c2, c3, acts);
       row.onclick = () => openInstance(s.id, "console");
       wrap.appendChild(row);
@@ -304,6 +320,7 @@
       $("is-name").value = inst.name;
       $("is-desc").value = inst.description || "";
       updateInstMeta(inst);
+      renderSidebarQuick();
       switchSub(targetSub);
     } catch (e) { B.toast(e.message, true); }
   }
@@ -329,6 +346,7 @@
     $("srv-detail-view").classList.add("hidden");
     $("srv-list-view").classList.remove("hidden");
     B.setSidebarActive('#side-nav .nav-item[data-tab="servers"]');
+    renderSidebarQuick();
     refresh();
   }
 
