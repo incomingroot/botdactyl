@@ -1,0 +1,4 @@
+# BotDactyl uses Python 3 standard library for its core HTTP/SSE/SQLite runtime.
+# On Ubuntu/Debian VPS, install.sh installs python3-cryptography via apt.
+# This pinned package is used for Fernet secret encryption at rest.
+cryptography==42.0.8

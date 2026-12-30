@@ -1,6 +1,6 @@
 # BotDactyl
 
-Лёгкая панель управления Python-ботами и VPS в стиле **Pterodactyl** — **без шаблонов и конструкторов**.  
+Лёгкая панель управления Python-ботами и VPS в стиле **Pterodactyl**.  
 Ставится **одной командой** на чистый Ubuntu / Debian VPS, автоматически поднимает **HTTPS (Let's Encrypt через Caddy + `sslip.io`)**, настраивает **UFW**, генерирует логин и пароль администратора и показывает весь процесс установки в терминале.
 
 ---
@@ -17,21 +17,21 @@ curl -fsSL https://raw.githubusercontent.com/incomingroot/botdactyl/main/install
 curl -fsSL https://raw.githubusercontent.com/incomingroot/botdactyl/main/install.sh | sudo bash -s -- --domain panel.example.com
 ```
 
-### Что делает установщик (видимые шаги `[1/8]`–`[8/8]`)
+### Что делает установщик (`[1/8]`–`[8/8]`)
 1. Определяет ОС, архитектуру, внешний IPv4 и генерирует домен `<ip>.sslip.io` (если не передан `--domain`).
-2. Устанавливает `python3`, `python3-venv`, `python3-pip`, `git`, `curl`, `tar`, `caddy`, `ufw`.
-3. Создаёт непривилегированного системного пользователя `botdactyl` и изолированный каталог `/var/lib/botdactyl` (`0700`).
-4. Скачивает и устанавливает файлы панели в `/opt/botdactyl`.
-5. Создаёт администратора `admin` со случайным паролем (`scrypt` в SQLite + резервный файл `/var/lib/botdactyl/credentials.txt` с правами `0600`).
-6. Настраивает `botdactyl.service` (`systemd`) и `Caddy` с автоматическим HTTPS-сертификатом Let's Encrypt, заголовками безопасности, лимитом загрузки 20 МБ и небуферизованным SSE (`flush_interval -1`).
+2. Устанавливает `python3`, `python3-venv`, `python3-pip`, `python3-cryptography`, `git`, `curl`, `tar`, `caddy`, `ufw`.
+3. Создаёт системного пользователя `botdactyl` и защищённые каталоги `/var/lib/botdactyl/{servers,updater,backups}`.
+4. Разворачивает релиз в `/opt/botdactyl-releases/...`, атомарно переключает симлинк `/opt/botdactyl`, записывает `/etc/botdactyl/config.env` и устанавливает `botdactyl-updater` и `botdactyl-helper` в `/usr/local/libexec/`.
+5. Создаёт администратора со случайным паролем (`scrypt`, флаг обязательной смены пароля при первом входе, файл `/var/lib/botdactyl/credentials.txt` с правами `0600` удаляется после смены пароля).
+6. Настраивает `botdactyl.service`, `botdactyl-helper.service`, `botdactyl-updater.path` и `Caddy` с автоматическим HTTPS Let's Encrypt и SSE (`flush_interval -1`).
 7. Включает `UFW` (`22/tcp`, `80/tcp`, `443/tcp`, `443/udp`).
-8. Проверяет здоровье API и выпуск SSL-сертификата, после чего выводит URL, логин и пароль.
+8. Проверяет `/api/health` и выпуск SSL-сертификата, выводит URL, логин и пароль.
 
 ### Флаги установщика
 - `--domain <fqdn>` — свой домен вместо `sslip.io`
 - `--ip <ipv4>` — указать IP вручную
 - `--user <login>` — логин администратора (по умолчанию `admin`)
-- `--repo <owner/repo>` — другой GitHub-репозиторий (по умолчанию `incomingroot/botdactyl`)
+- `--repo <owner/repo>` — GitHub-репозиторий для обновлений (по умолчанию `incomingroot/botdactyl`)
 - `--branch <name>` — ветка (по умолчанию `main`)
 - `--no-ufw` — пропустить настройку фаервола
 
@@ -39,45 +39,53 @@ curl -fsSL https://raw.githubusercontent.com/incomingroot/botdactyl/main/install
 
 ## Возможности
 
-### Серверы (в стиле Pterodactyl, без шаблонов)
-- **Console** — живой поток stdout/stderr (SSE), кнопки питания **`Start / Restart / Stop / Kill`**, live-статистика `Uptime / PID / CPU / RAM / Disk`, поиск, автоскролл, скачивание и очистка лога.
-- **Files** — полноценный файловый менеджер с навигацией по папкам, созданием файлов и папок, загрузкой файлов и `.zip` (защита от zip-slip), `Git Clone` (HTTPS), переименованием, удалением и редактором кода (`Ctrl+S`).
-- **Startup** — своя команда запуска (`python bot.py`, `python -m pkg` и т. д.), автоперезапуск при падении (exponential backoff до 8 попыток), редактор `requirements.txt` с установкой пакетов в **изолированный `venv`** с live-выводом в консоль.
-- **Env** — менеджер переменных окружения `.env` (секреты маскируются в UI и логах, файл защищён правами `0600`).
-- **Settings** — переименование, описание, сброс `venv`, удаление контейнера.
+### Управление ботами
+- **Пустой контейнер по умолчанию** или опциональные шаблоны (`aiogram` 3, `discord.py`).
+- **Console** — живой поток stdout/stderr (SSE), `Start / Restart / Stop / Kill`, поиск, фильтр по уровню (`INFO`/`WARN`/`ERROR`/`DEBUG`), скачивание, очистка, график истории ресурсов бота (`24 ч` / `7 д`).
+- **Files** — файловый менеджер с папками, загрузкой файлов и `.zip` (защита от zip-slip и symlink), `Git Clone` (HTTPS), редактором (`Ctrl+S`).
+- **Startup и лимиты** — выбор версии Python для `venv`, установка `requirements.txt` с логом, лимиты CPU/RAM/Tasks/диска, автоперезапуск при падении.
+- **Git Deploy** — ветка, ручное обновление, webhook с проверкой подписи `HMAC-SHA256`, откат на предыдущий коммит/снимок.
+- **Планировщик задач** — перезапуск бота или запуск `.py` скрипта по интервалу или ежедневно (UTC).
+- **Env** — секреты шифруются в SQLite (`Fernet`) и автоматически скрываются в UI и логах.
+- **Массовые действия и клонирование** — `Запустить все` / `Остановить все`, клонирование бота со всеми файлами и настройками.
 
-### VPS
-- Живые метрики по SSE: CPU, RAM/Swap, Disk/IO, Network RX/TX, аптайм, Load Average.
-- Интерактивные графики (1 / 2 / 4 мин), службы `systemd`, характеристики хоста, топ процессов (CPU / RAM), открытые порты TCP/UDP.
+### Мониторинг VPS, уведомления и бэкапы
+- Живые метрики по SSE + история за **7 дней** в SQLite (`24 ч` / `7 д`).
+- **Уведомления** в Telegram и Discord (падение бота, мало места на диске, доступно обновление) с cooldown-защитой от спама.
+- **Бэкапы** по расписанию (SQLite WAL-safe snapshot + файлы ботов без `venv`), восстановление из панели (со страховочным бэкапом), политика хранения копий и выгрузка в **S3-совместимое хранилище** (AWS SigV4).
 
-### Интерфейс и UX
-- Матовый тёмный UI с фиксированным 3-блочным сайдбаром (метаданные хоста, нумерованная навигация с градиентной рамкой активного пункта, нижняя карточка действия), плавными переходами и кастомным курсором на десктопе.
-
-### Безопасность
-- Запуск от непривилегированного пользователя `botdactyl` (`ProtectSystem=strict`, `NoNewPrivileges=true`, запись только в `/var/lib/botdactyl`, лимит `MemoryMax=1200M`).
-- Пароли хэшируются `scrypt` (`n=16384`), сессии в SQLite, cookie `HttpOnly; Secure; SameSite=Strict`.
-- Обязательный `X-CSRF-Token` на все изменяющие запросы + rate-limit попыток входа.
-- Строгая проверка путей (path traversal), защита от zip-slip и флагов `pip`, только HTTPS-ссылки для `git clone`, без `shell=True`.
-- Автоматическое скрытие секретов (`*TOKEN*`, `*SECRET*`, `*KEY*`, `*PASS*`) в UI и логах.
+### Безопасность, RBAC и обновления
+- Изолированные systemd-юниты `botdactyl-bot-<id>.service` под отдельными пользователями `bd-<id>` через allowlisted root-помощник `botdactyl-helper`.
+- Сама панель работает без прав root (`ProtectSystem=strict`, `NoNewPrivileges=true`).
+- Безопасные обновления из GitHub Releases через `botdactyl-updater.path` → проверка `SHA256SUMS`, бэкап БД, переключение симлинка, healthcheck и автооткат при ошибке.
+- **2FA (TOTP)** с одноразовыми резервными кодами, активные сессии с отзывом, защита rate-limit от подмены `X-Forwarded-For`, журнал аудита.
+- **RBAC** — роли `admin`, `operator`, `viewer` с доступом только к назначенным ботам.
+- **REST API v1** — Bearer-токены ограниченных прав (`instances:read|control|write`, `vps:read`, `backups:read|write`) и спецификация OpenAPI 3.0.3 по адресу `/api/v1/openapi.json`.
 
 ---
 
 ## Управление и удаление
 
 ```bash
-systemctl status botdactyl caddy
+systemctl status botdactyl botdactyl-helper botdactyl-updater.path caddy
 journalctl -u botdactyl -f
 ```
 
-Удалить панель (с сохранением данных ботов):
+Удалить панель (с сохранением данных в `/var/lib/botdactyl`):
 ```bash
 sudo bash uninstall.sh
 ```
 
-Полное удаление вместе со всеми данными и контейнерами:
+Полное удаление вместе с данными, юнитами ботов и пользователями `bd-*`:
 ```bash
 sudo bash uninstall.sh --purge
 ```
+
+## Тесты и CI
+```bash
+python3 -m unittest discover -s tests -v
+```
+GitHub Actions (`ci.yml`) автоматически проверяет все тесты (включая Linux symlink-откат обновлений), `py_compile`, `node --check` и `bash -n`.
 
 ## Лицензия
 MIT
