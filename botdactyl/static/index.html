@@ -87,9 +87,22 @@
               <button type="button" class="ver-pill mono" id="side-ver" title="Открыть раздел обновлений">v—</button>
             </div>
           </div>
-          <button type="button" class="icon-btn" id="btn-theme" title="Переключить тему (Alt+T)">
-            <span class="theme-icon" id="theme-icon" aria-hidden="true">☀</span>
-            <span class="sr-only" id="theme-label">Светлая тема</span>
+          <div class="inline-actions" style="gap:6px;">
+            <button type="button" class="icon-btn" id="btn-keys" title="Горячие клавиши (?)">?</button>
+            <button type="button" class="icon-btn" id="btn-theme" title="Переключить тему (Alt+T)">
+              <span class="theme-icon" id="theme-icon" aria-hidden="true">☀</span>
+              <span class="sr-only" id="theme-label">Светлая тема</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Quick Standard Palette Toggle (Monochrome / White-Blue) -->
+        <div class="std-accent-switch" id="std-accent-switch" role="group" aria-label="Стандартный оттенок">
+          <button type="button" class="std-sw active" data-accent="mono" title="Чёрно-белый (Alt+A)">
+            <span class="sw-dot sw-mono" aria-hidden="true"></span><span>Ч/Б</span>
+          </button>
+          <button type="button" class="std-sw" data-accent="ice" title="Бело-голубой (Alt+A)">
+            <span class="sw-dot sw-ice" aria-hidden="true"></span><span>Голубой</span>
           </button>
         </div>
 
@@ -200,6 +213,7 @@
             </div>
             <div class="inline-actions wrap">
               <button type="button" class="outline-btn sm" id="btn-bulk-start">Запустить все</button>
+              <button type="button" class="outline-btn sm" id="btn-bulk-restart">Перезапустить все</button>
               <button type="button" class="outline-btn sm" id="btn-bulk-stop">Остановить все</button>
               <button type="button" class="outline-btn sm" id="btn-srv-refresh">Обновить</button>
               <button type="button" class="btn-primary sm" id="btn-open-create">
@@ -406,10 +420,12 @@
                 </div>
                 <div class="inline-actions wrap">
                   <span class="sub-note">Ctrl+S · Ctrl+/</span>
+                  <button type="button" class="outline-btn sm" id="ed-check" title="Проверить синтаксис Python без запуска кода">Проверить код</button>
                   <a class="outline-btn sm" id="ed-dl" href="#" download>Скачать</a>
                   <button type="button" class="btn-primary sm" id="ed-save">Сохранить</button>
                 </div>
               </div>
+              <div id="ed-check-msg" class="alert hidden" style="margin-bottom:10px;"></div>
               <div class="ide-shell">
                 <div class="ide-gutter" id="ed-gutter" aria-hidden="true"><div>1</div></div>
                 <div class="ide-stage">
@@ -469,6 +485,25 @@
                 <button type="button" class="btn-primary sm" id="su-install"><span>Установить пакеты</span></button>
               </div>
               <textarea id="su-reqs" class="mono" rows="6" placeholder="aiogram>=3.13,<4&#10;aiohttp>=3.10"></textarea>
+            </div>
+
+            <div class="surface-box form-stack">
+              <div class="box-head">
+                <div>
+                  <span class="micro-label">УСТАНОВЛЕННЫЕ ПАКЕТЫ (PIP LIST)</span>
+                  <p class="sub-note">Пакеты внутри окружения контейнера · Всего: <strong id="pkg-count">0</strong></p>
+                </div>
+                <div class="inline-actions wrap">
+                  <input type="search" class="slim-input" id="pkg-search" placeholder="Фильтр пакета…">
+                  <button type="button" class="outline-btn sm" id="pkg-refresh">Обновить</button>
+                </div>
+              </div>
+              <div class="table-wrap" style="max-height:240px;overflow-y:auto;">
+                <table class="data-table">
+                  <thead><tr><th>Пакет</th><th class="num">Версия</th></tr></thead>
+                  <tbody id="pkg-tbody"></tbody>
+                </table>
+              </div>
             </div>
 
             <div class="surface-box form-stack">
@@ -544,6 +579,7 @@
                     <button type="button" class="active" data-m="table">Таблица</button>
                     <button type="button" data-m="raw">Текст .env</button>
                   </div>
+                  <button type="button" class="outline-btn sm" id="env-copy-example" title="Скопировать ключи без значений секретов">Шаблон .env</button>
                   <button type="button" class="outline-btn sm" id="env-add">+ Переменная</button>
                 </div>
               </div>
@@ -669,6 +705,34 @@
           </div>
         </div>
 
+        <div class="surface-box vps-verdict-card">
+          <div class="vps-verdict-row">
+            <div class="vps-verdict-main">
+              <span class="state-chip"><i class="s-dot" id="vps-verdict-dot"></i><span id="vps-verdict-badge">Анализ</span></span>
+              <p class="vps-verdict-text" id="vps-verdict-text">Собираем данные о нагрузке процессора, памяти, диска и очереди задач…</p>
+            </div>
+            <button type="button" class="outline-btn sm" id="vps-guide-toggle">Как читать метрики?</button>
+          </div>
+          <div id="vps-guide" class="vps-guide-grid hidden">
+            <div class="guide-item">
+              <strong>CPU и Load Avg</strong>
+              <p><b>User</b> — нагрузка ботов и программ, <b>Sys</b> — ядро ОС, <b>I/O</b> — ожидание диска (выше 15% тормозит запись). <b>Load Avg</b> — очередь процессов: сравнивай с числом ядер vCPU (например, 1.0 на 4 vCPU = 25% загрузки).</p>
+            </div>
+            <div class="guide-item">
+              <strong>RAM и Swap</strong>
+              <p>Linux активно занимает свободную память под дисковый кэш — это норма. Важно следить за <b>Swap</b>: если он растёт выше 20–30%, оперативной памяти не хватает и сервер начинает медленно сбрасывать данные на диск.</p>
+            </div>
+            <div class="guide-item">
+              <strong>Диск и I/O (R / W)</strong>
+              <p>Занятое место (<b>%</b>) показывает, когда пора чистить логи или бэкапы (критично выше 90%). График <b>R / W</b> — текущая скорость чтения и записи: всплески нормальны при установке пакетов и бэкапах.</p>
+            </div>
+            <div class="guide-item">
+              <strong>Сеть (RX / TX) и Err/Drop</strong>
+              <p><b>RX ↓</b> — входящий трафик (ответы Telegram API, загрузки), <b>TX ↑</b> — исходящий. Если <b>Err/Drop</b> стабильно растёт — возможны перегрузка канала или проблемы у хостера.</p>
+            </div>
+          </div>
+        </div>
+
         <div class="surface-box">
           <div class="box-head">
             <div>
@@ -742,9 +806,12 @@
           <div class="surface-box">
             <div class="box-head">
               <span class="micro-label">ТОП ПРОЦЕССОВ</span>
-              <div class="seg" id="proc-sort">
-                <button type="button" class="active" data-s="cpu">CPU</button>
-                <button type="button" data-s="mem">RAM</button>
+              <div class="inline-actions wrap">
+                <input type="search" class="slim-input" id="proc-search" placeholder="Имя / PID…" style="width:124px;">
+                <div class="seg" id="proc-sort">
+                  <button type="button" class="active" data-s="cpu">CPU</button>
+                  <button type="button" data-s="mem">RAM</button>
+                </div>
               </div>
             </div>
             <div class="table-wrap"><table class="data-table"><thead><tr><th>PID</th><th>Имя</th><th class="num">CPU</th><th class="num">RAM</th></tr></thead><tbody id="vps-procs"></tbody></table></div>
@@ -787,8 +854,14 @@
         <!-- Settings: General -->
         <section id="setsub-general" class="sub-panel">
           <form id="general-form" class="surface-box form-stack">
-            <span class="micro-label">ОБЩИЕ НАСТРОЙКИ</span>
-            <div class="split-2">
+            <div class="box-head">
+              <div>
+                <span class="micro-label">ОБЩИЕ НАСТРОЙКИ</span>
+                <p class="sub-note">Текущее время в выбранном часовом поясе: <strong class="mono" id="gen-clock">—</strong></p>
+              </div>
+              <button type="submit" class="btn-primary sm"><span>Сохранить настройки</span></button>
+            </div>
+            <div class="grid-3">
               <label class="field"><span>Название панели</span><input type="text" id="gen-name" maxlength="48" placeholder="BotDactyl"></label>
               <label class="field">
                 <span>Язык интерфейса</span>
@@ -797,20 +870,58 @@
                   <option value="en">English</option>
                 </select>
               </label>
+              <label class="field">
+                <span>Часовой пояс</span>
+                <select id="gen-tz">
+                  <option value="UTC">UTC</option>
+                  <option value="Europe/Moscow">Europe/Moscow (UTC+3)</option>
+                  <option value="Europe/Kyiv">Europe/Kyiv (UTC+2/3)</option>
+                  <option value="Europe/Berlin">Europe/Berlin (UTC+1/2)</option>
+                  <option value="Asia/Almaty">Asia/Almaty (UTC+5)</option>
+                  <option value="America/New_York">America/New_York</option>
+                </select>
+              </label>
             </div>
-            <label class="field" style="max-width:420px;">
-              <span>Часовой пояс</span>
-              <select id="gen-tz">
-                <option value="UTC">UTC</option>
-                <option value="Europe/Moscow">Europe/Moscow (UTC+3)</option>
-                <option value="Europe/Kyiv">Europe/Kyiv (UTC+2/3)</option>
-                <option value="Europe/Berlin">Europe/Berlin (UTC+1/2)</option>
-                <option value="Asia/Almaty">Asia/Almaty (UTC+5)</option>
-                <option value="America/New_York">America/New_York</option>
-              </select>
-            </label>
+
+            <div class="appearance-block">
+              <div class="box-head" style="margin-bottom:10px;">
+                <div>
+                  <span class="micro-label">ОТТЕНОК ОФОРМЛЕНИЯ</span>
+                  <p class="sub-note">Спокойные рабочие палитры без кислотного неона. Стандартные — <b>Чёрно-белый</b> и <b>Бело-голубой</b> (также переключаются вверху левой панели).</p>
+                </div>
+              </div>
+              <div class="accent-grid" id="accent-grid" role="radiogroup" aria-label="Оттенок оформления">
+                <button type="button" class="accent-card active" data-accent="mono"><span class="ac-sw sw-mono"></span><span class="ac-meta"><strong>Чёрно-белый</strong><small>Стандарт</small></span></button>
+                <button type="button" class="accent-card" data-accent="ice"><span class="ac-sw sw-ice"></span><span class="ac-meta"><strong>Бело-голубой</strong><small>Стандарт</small></span></button>
+                <button type="button" class="accent-card" data-accent="slate"><span class="ac-sw sw-slate"></span><span class="ac-meta"><strong>Стальной</strong><small>Нейтральный</small></span></button>
+                <button type="button" class="accent-card" data-accent="cobalt"><span class="ac-sw sw-cobalt"></span><span class="ac-meta"><strong>Кобальт</strong><small>Синий</small></span></button>
+                <button type="button" class="accent-card" data-accent="teal"><span class="ac-sw sw-teal"></span><span class="ac-meta"><strong>Сланец</strong><small>Remnawave</small></span></button>
+                <button type="button" class="accent-card" data-accent="emerald"><span class="ac-sw sw-emerald"></span><span class="ac-meta"><strong>Хвойный</strong><small>Спокойный</small></span></button>
+                <button type="button" class="accent-card" data-accent="olive"><span class="ac-sw sw-olive"></span><span class="ac-meta"><strong>Олива</strong><small>Графит</small></span></button>
+                <button type="button" class="accent-card" data-accent="amber"><span class="ac-sw sw-amber"></span><span class="ac-meta"><strong>Янтарь</strong><small>Тёплый</small></span></button>
+                <button type="button" class="accent-card" data-accent="terracotta"><span class="ac-sw sw-terracotta"></span><span class="ac-meta"><strong>Терракота</strong><small>Медь</small></span></button>
+                <button type="button" class="accent-card" data-accent="burgundy"><span class="ac-sw sw-burgundy"></span><span class="ac-meta"><strong>Бордо</strong><small>Глубокий</small></span></button>
+              </div>
+              <div class="split-2" style="margin-top:14px;">
+                <div class="field">
+                  <span>Насыщенность фона</span>
+                  <div class="seg" id="bg-mode-seg" style="width:fit-content;">
+                    <button type="button" data-bg="calm">Спокойный</button>
+                    <button type="button" class="active" data-bg="normal">Стандарт</button>
+                    <button type="button" data-bg="vivid">Выраженный</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <span>Плотность интерфейса</span>
+                  <div class="seg" id="density-seg" style="width:fit-content;">
+                    <button type="button" class="active" data-density="comfortable">Обычная</button>
+                    <button type="button" data-density="compact">Компактная</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <div id="gen-msg" class="alert hidden"></div>
-            <div><button type="submit" class="btn-primary sm"><span>Сохранить настройки</span></button></div>
           </form>
         </section>
 
@@ -1091,7 +1202,10 @@
           </div>
 
           <div class="surface-box">
-            <div class="box-head"><span class="micro-label">СВЕДЕНИЯ О СЕРВЕРЕ</span></div>
+            <div class="box-head">
+              <span class="micro-label">СВЕДЕНИЯ О СЕРВЕРЕ</span>
+              <a class="outline-btn sm" id="btn-sys-diag" href="/api/settings/system/diagnostics" download>Скачать диагностику</a>
+            </div>
             <dl class="kv-grid">
               <div><dt>Hostname</dt><dd id="sys-host" class="mono">—</dd></div>
               <div><dt>ОС</dt><dd id="sys-os">—</dd></div>
@@ -1154,6 +1268,30 @@
         <button type="button" class="outline-btn sm" id="cmdk-close">Esc</button>
       </div>
       <div class="cmdk-list" id="cmdk-list"></div>
+    </div>
+  </div>
+
+  <!-- Keyboard Shortcuts Modal (?) -->
+  <div id="keys-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Горячие клавиши">
+    <div class="glass-card modal-card" style="max-width:440px;">
+      <div class="box-head">
+        <div>
+          <span class="micro-label">БЫСТРОЕ УПРАВЛЕНИЕ</span>
+          <h2>Горячие клавиши</h2>
+        </div>
+        <button type="button" class="outline-btn sm" id="keys-close">Esc</button>
+      </div>
+      <dl class="keys-list">
+        <div><dt>Быстрый поиск и команды</dt><dd><kbd class="kbd-chip mono">Ctrl+K</kbd></dd></div>
+        <div><dt>Светлая / тёмная тема</dt><dd><kbd class="kbd-chip mono">Alt+T</kbd></dd></div>
+        <div><dt>Ч/Б ↔ Бело-голубой</dt><dd><kbd class="kbd-chip mono">Alt+A</kbd></dd></div>
+        <div><dt>Серверы и боты</dt><dd><kbd class="kbd-chip mono">Alt+1</kbd></dd></div>
+        <div><dt>Состояние VPS</dt><dd><kbd class="kbd-chip mono">Alt+2</kbd></dd></div>
+        <div><dt>Настройки панели</dt><dd><kbd class="kbd-chip mono">Alt+3</kbd></dd></div>
+        <div><dt>Сохранить файл в IDE</dt><dd><kbd class="kbd-chip mono">Ctrl+S</kbd></dd></div>
+        <div><dt>Комментарий в IDE</dt><dd><kbd class="kbd-chip mono">Ctrl+/</kbd></dd></div>
+        <div><dt>Эта справка</dt><dd><kbd class="kbd-chip mono">?</kbd></dd></div>
+      </dl>
     </div>
   </div>
 

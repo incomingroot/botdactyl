@@ -1,7 +1,54 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const state = { csrf: "", tab: "servers", hist: [], dbHist: [], range: 120, dbRange: "", procSort: "cpu", svcFilter: "all", portScope: "all", portQuery: "", paused: false, sse: null, latest: null, toastTimer: null, charts: {}, chartHover: {}, role: "admin", version: "", theme: "dark" };
+  const ACCENTS = ["mono", "ice", "slate", "cobalt", "teal", "emerald", "olive", "amber", "terracotta", "burgundy"];
+  const state = { csrf: "", tab: "servers", hist: [], dbHist: [], range: 120, dbRange: "", procSort: "cpu", procQuery: "", svcFilter: "all", portScope: "all", portQuery: "", paused: false, sse: null, latest: null, toastTimer: null, charts: {}, chartHover: {}, role: "admin", version: "", theme: "dark", accent: "mono", bgMode: "normal", density: "comfortable", tz: "UTC" };
+
+  function syncAppearanceUI() {
+    document.querySelectorAll("#std-accent-switch .std-sw").forEach((b) => b.classList.toggle("active", b.dataset.accent === state.accent));
+    document.querySelectorAll("#accent-grid .accent-card").forEach((b) => b.classList.toggle("active", b.dataset.accent === state.accent));
+    document.querySelectorAll("#bg-mode-seg button").forEach((b) => b.classList.toggle("active", b.dataset.bg === state.bgMode));
+    document.querySelectorAll("#density-seg button").forEach((b) => b.classList.toggle("active", b.dataset.density === state.density));
+  }
+  function applyAppearance(opts = {}, persistLocal = true) {
+    const acc = ACCENTS.includes(opts.accent) ? opts.accent : state.accent;
+    const bgM = ["calm", "normal", "vivid"].includes(opts.bg_intensity || opts.bgMode) ? (opts.bg_intensity || opts.bgMode) : state.bgMode;
+    const dens = ["comfortable", "compact"].includes(opts.ui_density || opts.density) ? (opts.ui_density || opts.density) : state.density;
+    state.accent = acc; state.bgMode = bgM; state.density = dens;
+    document.documentElement.setAttribute("data-accent", acc);
+    document.documentElement.setAttribute("data-bg", bgM);
+    document.documentElement.setAttribute("data-density", dens);
+    if (persistLocal) {
+      try {
+        localStorage.setItem("bd_accent", acc);
+        localStorage.setItem("bd_bg", bgM);
+        localStorage.setItem("bd_density", dens);
+      } catch {}
+    }
+    syncAppearanceUI();
+    if (state.tab === "vps") setTimeout(drawCharts, 20);
+    if (window.BD && typeof window.BD.onThemeChange === "function") window.BD.onThemeChange(state.theme);
+  }
+  applyAppearance((() => {
+    try {
+      return {
+        accent: localStorage.getItem("bd_accent") || "mono",
+        bg_intensity: localStorage.getItem("bd_bg") || "normal",
+        ui_density: localStorage.getItem("bd_density") || "comfortable",
+      };
+    } catch { return {}; }
+  })(), false);
+
+  function updateGenClock() {
+    const node = $("gen-clock");
+    if (!node) return;
+    try {
+      node.textContent = new Date().toLocaleString("ru-RU", { timeZone: state.tz || "UTC", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    } catch {
+      node.textContent = new Date().toLocaleTimeString("ru-RU");
+    }
+  }
+  setInterval(updateGenClock, 1000);
 
   let themeAnimTimer = null;
   function applyTheme(theme, animate = false) {
@@ -142,6 +189,9 @@
       const pn = g.panel_name || "BotDactyl";
       document.title = pn;
       if ($("side-brand")) $("side-brand").textContent = pn.toUpperCase();
+      state.tz = g.timezone || "UTC";
+      updateGenClock();
+      applyAppearance(g, true);
     }).catch(() => {});
     if (state.mustChangePw) {
       switchTab("settings");
@@ -193,6 +243,9 @@
       $("gen-name").value = g.panel_name || "BotDactyl";
       $("gen-lang").value = g.language || "ru";
       $("gen-tz").value = g.timezone || "UTC";
+      state.tz = g.timezone || "UTC";
+      applyAppearance(g, true);
+      updateGenClock();
     } catch {}
     try {
       const sys = await api("/api/settings/system");
@@ -549,8 +602,12 @@
     $("vps-updated").textContent = `Обновлено в ${fmtT(d.timestamp)} · аптайм ${fmtUp(d.host.uptime_seconds)}`;
 
     $("cpu-val").textContent = d.cpu.percent.toFixed(1);
+    const cores = Math.max(1, Number(d.host.cpu_cores || 1));
+    const la1 = Number(d.cpu.load_avg?.[0] || 0);
+    const laPct = Math.round((la1 / cores) * 100);
     $("cpu-meta").textContent = `User ${d.cpu.user.toFixed(1)}% · Sys ${d.cpu.system.toFixed(1)}% · I/O ${d.cpu.iowait.toFixed(1)}%`;
-    $("cpu-load-line").textContent = `Load avg (1 / 5 / 15 мин): ${d.cpu.load_avg.map((x) => x.toFixed(2)).join(" / ")}`;
+    $("cpu-load-line").textContent = `Load avg (1/5/15 мин): ${d.cpu.load_avg.map((x) => x.toFixed(2)).join(" / ")} · нагрузка очереди ${laPct}% от ${cores} vCPU`;
+    renderVpsVerdict(d, cores, la1, laPct);
     const setBar = (id, pct, baseCls) => {
       const b = $(id);
       if (!b) return;
@@ -655,10 +712,44 @@
     }
   }
 
+  function renderVpsVerdict(d, cores, la1, laPct) {
+    const dot = $("vps-verdict-dot");
+    const badge = $("vps-verdict-badge");
+    const txt = $("vps-verdict-text");
+    if (!dot || !badge || !txt) return;
+    const cpu = d.cpu.percent || 0;
+    const io = d.cpu.iowait || 0;
+    const ram = d.memory.percent || 0;
+    const ramFree = Math.max(0, (d.memory.total || 0) - (d.memory.used || 0));
+    const disk = (d.disk.primary || {}).percent || 0;
+    const issues = [];
+    let sev = "ok";
+    if (cpu >= 85) { sev = "err"; issues.push(`CPU загружен на ${cpu.toFixed(1)}% (почти предел — проверь Топ процессов)`); }
+    else if (cpu >= 65) { sev = "warn"; issues.push(`повышенный CPU ${cpu.toFixed(1)}%`); }
+    if (la1 > cores) { sev = "err"; issues.push(`очередь Load Avg ${la1.toFixed(2)} превышает ${cores} vCPU`); }
+    if (io >= 15) { if (sev === "ok") sev = "warn"; issues.push(`высокий I/O Wait ${io.toFixed(1)}% (диск тормозит задачи)`); }
+    if (ram >= 90) { sev = "err"; issues.push(`RAM почти заполнена (${ram.toFixed(1)}%)`); }
+    else if (ram >= 78) { if (sev === "ok") sev = "warn"; issues.push(`RAM занята на ${ram.toFixed(1)}%`); }
+    if (disk >= 90) { sev = "err"; issues.push(`критично мало места на диске (${disk.toFixed(1)}%)`); }
+    else if (disk >= 80) { if (sev === "ok") sev = "warn"; issues.push(`диск заполнен на ${disk.toFixed(1)}%`); }
+    dot.className = `s-dot ${sev}`;
+    badge.textContent = sev === "err" ? "Перегрузка" : sev === "warn" ? "Внимание" : "Норма";
+    if (issues.length) {
+      txt.textContent = `${issues.join("; ")}. Свободно RAM: ${fmtBytes(ramFree, 1)}, очередь ${laPct}% от ${cores} vCPU.`;
+    } else {
+      txt.textContent = `Сервер работает спокойно: CPU ${cpu.toFixed(1)}% (запас ${(100 - cpu).toFixed(0)}%), I/O ожидание ${io.toFixed(1)}%, свободно ${fmtBytes(ramFree, 1)} RAM, Load Avg ${la1.toFixed(2)} на ${cores} vCPU (${laPct}%).`;
+    }
+  }
+
   function renderProcs() {
     if (!state.latest) return;
     const tb = $("vps-procs"); tb.textContent = "";
-    const list = state.procSort === "mem" ? state.latest.processes.top_mem : state.latest.processes.top_cpu;
+    const q = (state.procQuery || "").trim().toLowerCase();
+    const base = state.procSort === "mem" ? state.latest.processes.top_mem : state.latest.processes.top_cpu;
+    const list = base.filter((p) => !q || `${p.pid} ${p.name}`.toLowerCase().includes(q));
+    if (!list.length) {
+      const tr = el("tr"), td = el("td", "sub-note", "Процессы не найдены."); td.colSpan = 4; tr.appendChild(td); tb.appendChild(tr); return;
+    }
     for (const p of list) {
       const tr = el("tr");
       tr.append(el("td", "mono", p.pid), el("td", "mono", p.name), el("td", "num mono", `${p.cpu_percent.toFixed(1)}%`), el("td", "num mono", fmtBytes(p.mem_bytes, 1)));
@@ -793,6 +884,24 @@
           row.append(dot, el("span", "", `${s.label}: ${ch.fmtY(val)}`));
           ch.tt.appendChild(row);
         }
+        // Plain-Russian explanation note inside hover tooltip
+        let note = "";
+        if (ch.key === "cpu") {
+          const avgCpu = pts.reduce((a, p) => a + (p.cpu || 0), 0) / pts.length;
+          const v = hp.cpu || 0;
+          const diff = v - avgCpu;
+          const lbl = v >= 85 ? "пиковая нагрузка" : v >= 60 ? "повышенная нагрузка" : v >= 30 ? "умеренная работа" : "спокойный режим";
+          const cores = state.latest?.host?.cpu_cores;
+          const cTxt = cores ? ` · ${cores} vCPU` : "";
+          note = `CPU: ${lbl} (${diff >= 0 ? "+" : ""}${diff.toFixed(1)}% к среднему ${avgCpu.toFixed(1)}%${cTxt}). Нажмите «Как читать метрики?» выше для расшифровки User/Sys/I/O.`;
+        } else if (ch.key === "net") {
+          const tot = (hp.rx_bps || 0) + (hp.tx_bps || 0);
+          note = `Сумма: ${fmtRate(tot)} · ${tot > 5 * 1048576 ? "высокий трафик" : tot > 512 * 1024 ? "активный обмен с API/пользователями" : "обычный фоновый трафик"}.`;
+        } else if (ch.key === "disk") {
+          const tot = (hp.disk_read_bps || 0) + (hp.disk_write_bps || 0);
+          note = `Сумма I/O: ${fmtRate(tot)} · ${tot > 10 * 1048576 ? "интенсивное чтение/запись" : tot > 512 * 1024 ? "умеренная работа с файлами/БД" : "диск почти простаивает"}.`;
+        }
+        if (note) ch.tt.appendChild(el("div", "tt-note", note));
         ch.tt.classList.remove("hidden");
         const flipLeft = hx > w * 0.65;
         ch.tt.style.left = flipLeft ? `${Math.max(8, hx - 12)}px` : `${Math.min(w - 14, hx)}px`;
@@ -865,6 +974,34 @@
   $("mobile-menu-btn").onclick = () => document.querySelector(".sidebar").classList.toggle("open");
   if ($("btn-theme")) $("btn-theme").onclick = () => applyTheme(state.theme === "light" ? "dark" : "light", true);
   if ($("mobile-theme-btn")) $("mobile-theme-btn").onclick = () => applyTheme(state.theme === "light" ? "dark" : "light", true);
+  if ($("std-accent-switch")) $("std-accent-switch").onclick = (e) => {
+    const b = e.target.closest(".std-sw"); if (!b) return;
+    applyAppearance({ accent: b.dataset.accent }, true);
+    toast(b.dataset.accent === "mono" ? "Оттенок: Чёрно-белый" : "Оттенок: Бело-голубой");
+  };
+  if ($("accent-grid")) $("accent-grid").onclick = (e) => {
+    const b = e.target.closest(".accent-card"); if (!b) return;
+    applyAppearance({ accent: b.dataset.accent }, true);
+  };
+  if ($("bg-mode-seg")) $("bg-mode-seg").onclick = (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    applyAppearance({ bg_intensity: b.dataset.bg }, true);
+  };
+  if ($("density-seg")) $("density-seg").onclick = (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    applyAppearance({ ui_density: b.dataset.density }, true);
+  };
+  if ($("vps-guide-toggle")) $("vps-guide-toggle").onclick = () => {
+    const g = $("vps-guide");
+    const open = g.classList.contains("hidden");
+    g.classList.toggle("hidden", !open);
+    $("vps-guide-toggle").textContent = open ? "Скрыть пояснения" : "Как читать метрики?";
+  };
+  const openKeys = () => $("keys-modal") && $("keys-modal").classList.remove("hidden");
+  const closeKeys = () => $("keys-modal") && $("keys-modal").classList.add("hidden");
+  if ($("btn-keys")) $("btn-keys").onclick = openKeys;
+  if ($("keys-close")) $("keys-close").onclick = closeKeys;
+  if ($("keys-modal")) $("keys-modal").onclick = (e) => { if (e.target === $("keys-modal")) closeKeys(); };
   if ($("upd-log-toggle")) $("upd-log-toggle").onclick = () => {
     const logEl = $("upd-log");
     const hide = !logEl.classList.contains("hidden");
@@ -909,6 +1046,7 @@
     drawCharts();
   };
   $("proc-sort").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; state.procSort = b.dataset.s; for (const x of $("proc-sort").querySelectorAll("button")) x.classList.toggle("active", x === b); renderProcs(); };
+  if ($("proc-search")) $("proc-search").oninput = (e) => { state.procQuery = e.target.value; renderProcs(); };
   $("svc-filter").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; state.svcFilter = b.dataset.s; for (const x of $("svc-filter").querySelectorAll("button")) x.classList.toggle("active", x === b); renderServices(); };
   $("port-scope").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; state.portScope = b.dataset.sc; for (const x of $("port-scope").querySelectorAll("button")) x.classList.toggle("active", x === b); renderPorts(); };
   $("port-search").oninput = (e) => { state.portQuery = e.target.value; renderPorts(); };
@@ -945,6 +1083,9 @@
       { label: "Создать новый сервер / бот", meta: "Действие", run: () => window.BD.openCreateModal && window.BD.openCreateModal() },
       { label: "Проверить обновления из GitHub", meta: "Система", run: () => { switchTab("settings"); openSettingsSub("system"); $("btn-check-updates").click(); } },
       { label: "Переключить тему (Светлая / Тёмная)", meta: "Alt+T", run: () => applyTheme(state.theme === "light" ? "dark" : "light", true) },
+      { label: "Оттенок: Ч/Б ↔ Бело-голубой", meta: "Alt+A", run: () => applyAppearance({ accent: state.accent === "mono" ? "ice" : "mono" }, true) },
+      { label: "Горячие клавиши", meta: "?", run: () => openKeys() },
+      { label: "Скачать диагностику VPS (без секретов)", meta: "JSON", run: () => { const a = document.createElement("a"); a.href = "/api/settings/system/diagnostics"; a.download = ""; a.click(); } },
       { label: "Обновить метрики VPS", meta: "VPS", run: () => { switchTab("vps"); $("vps-refresh").click(); } },
     ];
     for (const bot of (window.BD.getInstances ? window.BD.getInstances() : [])) {
@@ -980,9 +1121,19 @@
     else if (e.key === "Escape") closeCmdk();
   };
   document.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName || "").toUpperCase();
+    const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("cmdk-modal").classList.contains("hidden") ? openCmdk() : closeCmdk(); }
     else if (e.altKey && e.key.toLowerCase() === "t") { e.preventDefault(); applyTheme(state.theme === "light" ? "dark" : "light", true); }
-    else if (e.key === "Escape" && !$("cmdk-modal").classList.contains("hidden")) closeCmdk();
+    else if (e.altKey && e.key.toLowerCase() === "a") { e.preventDefault(); const nx = state.accent === "mono" ? "ice" : "mono"; applyAppearance({ accent: nx }, true); toast(nx === "mono" ? "Оттенок: Чёрно-белый" : "Оттенок: Бело-голубой"); }
+    else if (e.altKey && e.key === "1") { e.preventDefault(); switchTab("servers"); }
+    else if (e.altKey && e.key === "2") { e.preventDefault(); switchTab("vps"); }
+    else if (e.altKey && e.key === "3") { e.preventDefault(); switchTab("settings"); }
+    else if (!typing && e.key === "?" && state.csrf) { e.preventDefault(); openKeys(); }
+    else if (e.key === "Escape") {
+      if (!$("cmdk-modal").classList.contains("hidden")) closeCmdk();
+      if ($("keys-modal") && !$("keys-modal").classList.contains("hidden")) closeKeys();
+    }
   });
   $("pw-form").onsubmit = async (e) => {
     e.preventDefault(); const m = $("pw-msg"); m.classList.add("hidden");
@@ -1154,10 +1305,16 @@
           panel_name: $("gen-name").value.trim(),
           language: $("gen-lang").value,
           timezone: $("gen-tz").value,
+          accent: state.accent,
+          bg_intensity: state.bgMode,
+          ui_density: state.density,
         },
       });
       document.title = r.panel_name || "BotDactyl";
       if ($("side-brand")) $("side-brand").textContent = (r.panel_name || "BotDactyl").toUpperCase();
+      state.tz = r.timezone || "UTC";
+      applyAppearance(r, true);
+      updateGenClock();
       m.className = "alert alert-ok";
       m.textContent = "Общие настройки сохранены";
       m.classList.remove("hidden");

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import collections
 import io
 import os
@@ -907,7 +908,7 @@ class InstanceManager:
         rt.status = "offline"
 
     def bulk_action(self, action: str, allowed_ids: set[str] | None = None) -> dict[str, Any]:
-        if action not in ("start_all", "stop_all"):
+        if action not in ("start_all", "stop_all", "restart_all"):
             raise ValueError("Неизвестное массовое действие")
         affected: list[str] = []
         errors: list[dict[str, str]] = []
@@ -918,6 +919,8 @@ class InstanceManager:
             try:
                 if action == "start_all":
                     self.start_instance(iid)
+                elif action == "restart_all":
+                    self.restart_instance(iid)
                 else:
                     self.stop_instance(iid, force=False)
                 affected.append(iid)
@@ -1039,6 +1042,62 @@ class InstanceManager:
         target.write_bytes(raw)
         self._get_rt(inst_id).disk_updated_at = 0.0
         return {"path": rel_path.replace("\\", "/").strip("/"), "size": len(raw)}
+
+    def check_python_syntax(self, inst_id: str, rel_path: str, content: str) -> dict[str, Any]:
+        """Static AST syntax check without executing any user code."""
+        if not self.db.get_instance(inst_id):
+            raise KeyError("Контейнер не найден")
+        clean_rel = (rel_path or "bot.py").replace("\\", "/").strip("/")
+        if not clean_rel.lower().endswith((".py", ".pyw")):
+            return {"ok": False, "path": clean_rel, "line": None, "col": None, "error": "Проверка синтаксиса доступна только для файлов .py / .pyw"}
+        if len(content.encode("utf-8")) > MAX_FILE_EDIT_BYTES:
+            raise ValueError("Файл слишком большой (макс. 512 КБ)")
+        try:
+            ast.parse(content, filename=clean_rel)
+            return {"ok": True, "path": clean_rel, "line": None, "col": None, "message": "Синтаксис Python корректен"}
+        except SyntaxError as exc:
+            return {
+                "ok": False,
+                "path": clean_rel,
+                "line": exc.lineno or 1,
+                "col": exc.offset or 1,
+                "error": f"{type(exc).__name__}: {exc.msg}",
+            }
+
+    def list_packages(self, inst_id: str) -> dict[str, Any]:
+        """List installed Python packages inside the container's venv (or system Python)."""
+        if not self.db.get_instance(inst_id):
+            raise KeyError("Контейнер не найден")
+        vp = self._venv_dir(inst_id) / "bin" / "python"
+        if not vp.is_file():
+            vp_win = self._venv_dir(inst_id) / "Scripts" / "python.exe"
+            vp = vp_win if vp_win.is_file() else vp
+        has_venv = vp.is_file()
+        py = str(vp) if has_venv else self._python_bin(inst_id)
+        try:
+            proc = subprocess.run(
+                [py, "-m", "pip", "list", "--format=json", "--disable-pip-version-check"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=15,
+                check=False,
+                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONDONTWRITEBYTECODE": "1"},
+            )
+            if proc.returncode != 0:
+                return {"has_venv": has_venv, "python": py, "packages": [], "error": "pip недоступен в этом окружении"}
+            import json as _json
+            data = _json.loads(proc.stdout.decode("utf-8", errors="replace") or "[]")
+            pkgs = [
+                {"name": str(x.get("name", "")), "version": str(x.get("version", ""))}
+                for x in data
+                if isinstance(x, dict) and x.get("name")
+            ]
+            pkgs.sort(key=lambda x: x["name"].lower())
+            return {"has_venv": has_venv, "python": py, "packages": pkgs, "error": ""}
+        except subprocess.TimeoutExpired:
+            return {"has_venv": has_venv, "python": py, "packages": [], "error": "Таймаут чтения списка пакетов"}
+        except Exception as exc:
+            return {"has_venv": has_venv, "python": py, "packages": [], "error": str(exc)[:160]}
 
     def mkdir(self, inst_id: str, rel_path: str) -> dict[str, Any]:
         if not self.db.get_instance(inst_id):

@@ -4,7 +4,8 @@
   const $ = B.$;
   const el = B.el;
 
-  const S = { list: [], id: null, cur: null, sub: "console", poll: null, logSSE: null, lines: [], filter: "", level: "ALL", cwd: "", entries: [], fileQuery: "", editPath: null, env: [], envMode: "table", pythons: ["/usr/bin/python3"], templates: [], instRange: "24h", instPts: [], instHover: null, reqSeq: 0, srvQuery: "", srvStatus: "all" };
+  const S = { list: [], id: null, cur: null, sub: "console", poll: null, logSSE: null, lines: [], filter: "", level: "ALL", cwd: "", entries: [], fileQuery: "", editPath: null, env: [], envMode: "table", pythons: ["/usr/bin/python3"], templates: [], instRange: "24h", instPts: [], instHover: null, reqSeq: 0, srvQuery: "", srvStatus: "all", pkgs: [], pkgQuery: "", pinned: (() => { try { return new Set(JSON.parse(localStorage.getItem("bd_pinned_bots") || "[]")); } catch { return new Set(); } })() };
+  const savePinned = () => { try { localStorage.setItem("bd_pinned_bots", JSON.stringify(Array.from(S.pinned))); } catch {} };
 
   // Safe wrapper so missing editor.js never crashes the Servers / File Manager UI
   const editor = (typeof window.BDCodeEditor === "function")
@@ -133,6 +134,12 @@
       const r1 = el("div", "tt-row mono"); const d1 = el("i", "tt-dot"); d1.style.background = colA; r1.append(d1, el("span", "", `CPU: ${(hp.cpu || 0).toFixed(1)}%`));
       const r2 = el("div", "tt-row mono"); const d2 = el("i", "tt-dot"); d2.style.background = colB; r2.append(d2, el("span", "", `RAM: ${B.fmtBytes(hp.mem_bytes || 0, 1)}`));
       tt.append(r1, r2);
+      const cLim = S.cur?.cpu_quota_pct || 0;
+      const mLimMb = S.cur?.mem_limit_mb || 0;
+      const parts = [];
+      if (cLim) parts.push(`CPU ${Math.round(((hp.cpu || 0) / cLim) * 100)}% от лимита ${cLim}%`);
+      if (mLimMb) parts.push(`RAM ${Math.round(((hp.mem_bytes || 0) / (mLimMb * 1048576)) * 100)}% от ${mLimMb} МБ`);
+      if (parts.length) tt.appendChild(el("div", "tt-note", parts.join(" · ")));
       tt.classList.remove("hidden");
       const flip = hx > w * 0.65;
       tt.style.left = flip ? `${Math.max(8, hx - 12)}px` : `${Math.min(w - 14, hx)}px`;
@@ -229,12 +236,14 @@
     const w = $("nav-quick-list"); w.textContent = "";
     if (!S.list.length) return;
     w.appendChild(el("div", "nav-group-label", "КОНТЕЙНЕРЫ"));
-    S.list.forEach((s) => {
+    const ordered = [...S.list].sort((a, b) => Number(S.pinned.has(b.id)) - Number(S.pinned.has(a.id)));
+    ordered.forEach((s) => {
       const [, dotCls] = stInfo(s.status);
       const b = el("button", `nav-item${S.id === s.id ? " active" : ""}`);
       b.type = "button";
       const meta = s.status === "running" ? `${(s.cpu_percent || 0).toFixed(0)}%` : "off";
-      b.append(el("i", `s-dot ${dotCls}`), el("span", "nav-title truncate", s.name), el("span", "nav-bot-meta mono", meta));
+      const prefix = S.pinned.has(s.id) ? "★ " : "";
+      b.append(el("i", `s-dot ${dotCls}`), el("span", "nav-title truncate", `${prefix}${s.name}`), el("span", "nav-bot-meta mono", meta));
       b.onclick = () => {
         if (!$("tab-servers").classList.contains("active")) B.switchTab("servers");
         openInstance(s.id);
@@ -249,11 +258,13 @@
     if (!S.list.length) { wrap.classList.add("hidden"); empty.classList.remove("hidden"); return; }
     empty.classList.add("hidden"); wrap.classList.remove("hidden");
     const q = S.srvQuery.trim().toLowerCase();
-    const filtered = S.list.filter((s) => {
-      if (S.srvStatus !== "all" && s.status !== S.srvStatus) return false;
-      if (q && !`${s.name} ${s.id} ${s.startup_cmd}`.toLowerCase().includes(q)) return false;
-      return true;
-    });
+    const filtered = S.list
+      .filter((s) => {
+        if (S.srvStatus !== "all" && s.status !== S.srvStatus) return false;
+        if (q && !`${s.name} ${s.id} ${s.startup_cmd}`.toLowerCase().includes(q)) return false;
+        return true;
+      })
+      .sort((a, b) => Number(S.pinned.has(b.id)) - Number(S.pinned.has(a.id)));
     if (!filtered.length) {
       wrap.appendChild(el("p", "sub-note", "Нет контейнеров по выбранному фильтру."));
       return;
@@ -271,6 +282,15 @@
       const c2 = el("div", "srv-stat srv-hide-md"); c2.append(el("small", "", "RAM"), el("span", "mono", B.fmtBytes(s.mem_bytes, 1)));
       const c3 = el("div", "srv-stat srv-hide-md"); c3.append(el("small", "", "Диск"), el("span", "mono", B.fmtBytes(s.disk_bytes, 1)));
       const acts = el("div", "srv-row-actions");
+      const isPin = S.pinned.has(s.id);
+      const pinBtn = el("button", `pin-btn${isPin ? " pinned" : ""}`, isPin ? "★" : "☆");
+      pinBtn.type = "button";
+      pinBtn.title = isPin ? "Открепить" : "Закрепить сверху";
+      pinBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (S.pinned.has(s.id)) S.pinned.delete(s.id); else S.pinned.add(s.id);
+        savePinned(); renderList(); renderSidebarQuick();
+      };
       const pill = el("span", `srv-pill ${dotCls}`, lbl);
       const filesBtn = el("button", "outline-btn sm srv-hide-md", "Files");
       filesBtn.type = "button";
@@ -282,7 +302,7 @@
         e.stopPropagation();
         try { await B.api(`/api/instances/${s.id}/${isRun ? "stop" : "start"}`, { method: "POST", json: {} }); refresh(); } catch (err) { B.toast(err.message, true); }
       };
-      acts.append(pill, filesBtn, qBtn);
+      acts.append(pinBtn, pill, filesBtn, qBtn);
       row.append(t, c1, c2, c3, acts);
       row.onclick = () => openInstance(s.id, "console");
       wrap.appendChild(row);
@@ -401,7 +421,7 @@
       $("fm-browser").classList.remove("hidden");
       loadDir(S.cwd);
     }
-    else if (sub === "startup") { loadStartupReqs(); loadTasks(); }
+    else if (sub === "startup") { loadStartupReqs(); loadTasks(); loadPackages(); }
     else if (sub === "env") loadEnv();
   }
 
@@ -559,6 +579,8 @@
       S.editPath = r.path;
       $("ed-path").textContent = r.path;
       $("ed-dl").href = dlUrl;
+      if ($("ed-check")) $("ed-check").classList.toggle("hidden", !/\.(py|pyw)$/i.test(r.path));
+      if ($("ed-check-msg")) { $("ed-check-msg").classList.add("hidden"); $("ed-check-msg").textContent = ""; }
       $("fm-browser").classList.add("hidden");
       $("fm-binary").classList.add("hidden");
       $("fm-editor").classList.remove("hidden");
@@ -593,6 +615,32 @@
   // Startup & Env
   async function loadStartupReqs() {
     try { const r = await B.api(`/api/instances/${S.id}/file?path=requirements.txt`); $("su-reqs").value = r.content || ""; } catch { $("su-reqs").value = ""; }
+  }
+  function renderPackages() {
+    const tb = $("pkg-tbody"); if (!tb) return;
+    tb.textContent = "";
+    const q = (S.pkgQuery || "").trim().toLowerCase();
+    const list = S.pkgs.filter((p) => !q || `${p.name} ${p.version}`.toLowerCase().includes(q));
+    if ($("pkg-count")) $("pkg-count").textContent = String(S.pkgs.length);
+    if (!list.length) {
+      const tr = el("tr"), td = el("td", "sub-note", S.pkgs.length ? "Пакет не найден." : "Список пуст или pip недоступен.");
+      td.colSpan = 2; tr.appendChild(td); tb.appendChild(tr); return;
+    }
+    for (const p of list) {
+      const tr = el("tr");
+      tr.append(el("td", "mono", p.name), el("td", "num mono sub-note", p.version));
+      tb.appendChild(tr);
+    }
+  }
+  async function loadPackages() {
+    const reqId = S.id;
+    if (!reqId || !$("pkg-tbody")) return;
+    try {
+      const r = await B.api(`/api/instances/${reqId}/packages`);
+      if (S.id !== reqId) return;
+      S.pkgs = r.packages || [];
+      renderPackages();
+    } catch { S.pkgs = []; renderPackages(); }
   }
   async function loadEnv() {
     try {
@@ -662,6 +710,10 @@
 
   $("btn-bulk-start").onclick = async () => {
     try { const r = await B.api("/api/instances/bulk", { method: "POST", json: { action: "start_all" } }); B.toast(`Запущено: ${r.affected.length}${r.errors.length ? `, ошибок: ${r.errors.length}` : ""}`); refresh(); } catch (e) { B.toast(e.message, true); }
+  };
+  if ($("btn-bulk-restart")) $("btn-bulk-restart").onclick = async () => {
+    if (!confirm("Перезапустить все доступные контейнеры?")) return;
+    try { const r = await B.api("/api/instances/bulk", { method: "POST", json: { action: "restart_all" } }); B.toast(`Перезапущено: ${r.affected.length}${r.errors.length ? `, ошибок: ${r.errors.length}` : ""}`); refresh(); } catch (e) { B.toast(e.message, true); }
   };
   $("btn-bulk-stop").onclick = async () => {
     try { const r = await B.api("/api/instances/bulk", { method: "POST", json: { action: "stop_all" } }); B.toast(`Остановлено: ${r.affected.length}`); refresh(); } catch (e) { B.toast(e.message, true); }
@@ -768,6 +820,38 @@
     $("fm-editor").classList.add("hidden"); $("fm-browser").classList.remove("hidden"); loadDir(S.cwd);
   };
   $("ed-save").onclick = saveFile;
+  if ($("ed-check")) $("ed-check").onclick = async () => {
+    if (!S.id || !S.editPath) return;
+    const msg = $("ed-check-msg");
+    try {
+      const r = await B.api(`/api/instances/${S.id}/file/check`, { method: "POST", json: { path: S.editPath, content: editor.getValue() } });
+      if (r.ok) {
+        msg.className = "alert alert-ok";
+        msg.textContent = `✓ ${r.message || "Синтаксис Python корректен"}`;
+      } else {
+        msg.className = "alert alert-err";
+        msg.textContent = r.line ? `✗ Строка ${r.line}, кол. ${r.col || 1}: ${r.error}` : `✗ ${r.error}`;
+        if (r.line) {
+          const lines = editor.getValue().split("\n");
+          let pos = 0;
+          for (let i = 0; i < Math.min(lines.length, r.line - 1); i++) pos += lines[i].length + 1;
+          pos += Math.max(0, (r.col || 1) - 1);
+          const ta = $("ed-area");
+          ta.focus();
+          ta.setSelectionRange(pos, pos);
+        }
+      }
+      msg.classList.remove("hidden");
+    } catch (e) { B.toast(e.message, true); }
+  };
+  if ($("pkg-search")) $("pkg-search").oninput = (e) => { S.pkgQuery = e.target.value; renderPackages(); };
+  if ($("pkg-refresh")) $("pkg-refresh").onclick = () => { loadPackages(); B.toast("Список пакетов обновлён"); };
+  if ($("env-copy-example")) $("env-copy-example").onclick = async () => {
+    const items = S.envMode === "raw" ? parseRawEnv($("env-raw-area").value) : S.env;
+    const tpl = items.filter((it) => it.key).map((it) => `${it.key}=${it.is_secret ? "" : it.value}`).join("\n");
+    if (!tpl) { B.toast("Переменных пока нет"); return; }
+    try { await navigator.clipboard.writeText(tpl + "\n"); B.toast("Шаблон .env.example скопирован (без секретов)"); } catch { B.toast("Не удалось скопировать", true); }
+  };
   window.addEventListener("resize", () => { if (S.id && S.sub === "console") loadInstHistory(); });
 
   $("su-save").onclick = async () => {

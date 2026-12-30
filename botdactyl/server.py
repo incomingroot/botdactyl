@@ -62,6 +62,9 @@ HISTORY_MAXLEN = 120
 MAX_SSE_CLIENTS = 20
 MAX_JSON_BYTES = 1024 * 1024
 SESSION_COOKIE_NAME = "bd_session"
+ALLOWED_ACCENTS = ("mono", "ice", "slate", "cobalt", "teal", "emerald", "olive", "amber", "terracotta", "burgundy")
+ALLOWED_BG_MODES = ("calm", "normal", "vivid")
+ALLOWED_DENSITIES = ("comfortable", "compact")
 
 STATIC_FILES: dict[str, tuple[str, str]] = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -864,12 +867,59 @@ class Handler(BaseHTTPRequestHandler):
                 "repo": get_configured_repo(),
             })
         elif path == "/api/settings/general":
-            cfg = panel_db.get_settings(["panel_name", "language", "timezone"])
+            cfg = panel_db.get_settings(["panel_name", "language", "timezone", "accent", "bg_intensity", "ui_density"])
+            acc = cfg.get("accent") or "mono"
+            bg_m = cfg.get("bg_intensity") or "normal"
+            dens = cfg.get("ui_density") or "comfortable"
             self._json({
                 "panel_name": cfg.get("panel_name") or "BotDactyl",
                 "language": cfg.get("language") or "ru",
                 "timezone": cfg.get("timezone") or "UTC",
+                "accent": acc if acc in ALLOWED_ACCENTS else "mono",
+                "bg_intensity": bg_m if bg_m in ALLOWED_BG_MODES else "normal",
+                "ui_density": dens if dens in ALLOWED_DENSITIES else "comfortable",
             })
+        elif path == "/api/settings/system/diagnostics":
+            if not self._require_admin(s):
+                return
+            snap = collector.get_full()[1] or {}
+            inst_list = mgr.list_instances()
+            report = {
+                "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "version": read_current_version(BASE_DIR),
+                "repo": get_configured_repo(),
+                "system": {
+                    "hostname": socket.gethostname(),
+                    "os": parse_os_release().get("PRETTY_NAME", platform.platform()),
+                    "kernel": f"{platform.system()} {platform.release()}",
+                    "arch": platform.machine(),
+                    "python_version": platform.python_version(),
+                },
+                "vps": {
+                    "cpu": snap.get("cpu"),
+                    "memory": snap.get("memory"),
+                    "disk": snap.get("disk"),
+                    "services": snap.get("services"),
+                    "failed_units": (snap.get("host") or {}).get("failed_units", 0),
+                    "uptime_seconds": (snap.get("host") or {}).get("uptime_seconds", 0),
+                },
+                "instances_summary": mgr.get_summary(),
+                "instances": [
+                    {
+                        "id": i["id"],
+                        "status": i["status"],
+                        "python_bin": i.get("python_bin"),
+                        "has_venv": i.get("has_venv"),
+                        "cpu_percent": i.get("cpu_percent"),
+                        "mem_bytes": i.get("mem_bytes"),
+                        "disk_bytes": i.get("disk_bytes"),
+                        "restarts": i.get("restarts"),
+                    }
+                    for i in inst_list
+                ],
+            }
+            payload = json.dumps(report, indent=2, ensure_ascii=False).encode("utf-8")
+            self._bytes(payload, "application/json; charset=utf-8", filename=f"botdactyl-diagnostics-{read_current_version(BASE_DIR)}.json")
         elif path == "/api/settings/system":
             cur_ver = read_current_version(BASE_DIR)
             cache_raw = panel_db.get_setting("update_cache_json", "")
@@ -955,6 +1005,11 @@ class Handler(BaseHTTPRequestHandler):
                 t = (qs.get("tail") or ["250"])[0]
                 lvl = (qs.get("level") or ["ALL"])[0]
                 self._exec(lambda: mgr.get_logs(m.group(1), int(t) if t.isdigit() else 250, lvl)); return
+            m = re.fullmatch(r"/api/instances/([a-z0-9]+)/packages", path)
+            if m:
+                if not self._require_inst(s, m.group(1)):
+                    return
+                self._exec(lambda: mgr.list_packages(m.group(1))); return
             m = re.fullmatch(r"/api/instances/([a-z0-9]+)/tasks", path)
             if m:
                 if not self._require_inst(s, m.group(1)):
@@ -1198,6 +1253,11 @@ class Handler(BaseHTTPRequestHandler):
             if not self._require_inst(s, m.group(1), need_write=True):
                 return
             self._exec(lambda: mgr.git_rollback(m.group(1))); return
+        m = re.fullmatch(r"/api/instances/([a-z0-9]+)/file/check", path)
+        if m:
+            if not self._require_inst(s, m.group(1)):
+                return
+            self._exec(lambda: (b := self._read_json(), mgr.check_python_syntax(m.group(1), str(b.get("path", "")), str(b.get("content", ""))))[1]); return
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)/tasks", path)
         if m:
             if not self._require_inst(s, m.group(1), need_write=True):
@@ -1250,10 +1310,29 @@ class Handler(BaseHTTPRequestHandler):
                 tz = str(b.get("timezone", "UTC")).strip()[:64] or "UTC"
                 if not re.match(r"^[A-Za-z0-9_+\-/]+$", tz):
                     raise ValueError("Некорректный часовой пояс")
+                accent = str(b.get("accent", panel_db.get_setting("accent", "mono"))).strip().lower()
+                if accent not in ALLOWED_ACCENTS:
+                    raise ValueError("Неизвестный оттенок оформления")
+                bg_m = str(b.get("bg_intensity", panel_db.get_setting("bg_intensity", "normal"))).strip().lower()
+                if bg_m not in ALLOWED_BG_MODES:
+                    raise ValueError("Неизвестная интенсивность фона")
+                dens = str(b.get("ui_density", panel_db.get_setting("ui_density", "comfortable"))).strip().lower()
+                if dens not in ALLOWED_DENSITIES:
+                    raise ValueError("Неизвестная плотность интерфейса")
                 panel_db.set_setting("panel_name", name)
                 panel_db.set_setting("language", lang)
                 panel_db.set_setting("timezone", tz)
-                return {"panel_name": name, "language": lang, "timezone": tz}
+                panel_db.set_setting("accent", accent)
+                panel_db.set_setting("bg_intensity", bg_m)
+                panel_db.set_setting("ui_density", dens)
+                return {
+                    "panel_name": name,
+                    "language": lang,
+                    "timezone": tz,
+                    "accent": accent,
+                    "bg_intensity": bg_m,
+                    "ui_density": dens,
+                }
             self._exec(act); return
         if path == "/api/settings/notifications":
             if not self._require_admin(s):
