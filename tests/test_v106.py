@@ -20,16 +20,12 @@ class Release106Tests(unittest.TestCase):
 
     def test_palettes_vps_explanations_and_ui_tools(self) -> None:
         self.assertEqual(server.ALLOWED_ACCENTS[:2], ("mono", "ice"))
-        self.assertGreaterEqual(len(server.ALLOWED_ACCENTS), 10)
         static = ROOT / "botdactyl" / "static"
         html = (static / "index.html").read_text(encoding="utf-8")
         css = (static / "styles.css").read_text(encoding="utf-8")
-        for acc in ("mono", "ice", "slate", "cobalt", "teal", "emerald", "olive", "amber", "terracotta", "burgundy"):
+        for acc in ("mono", "ice"):
             self.assertIn(f'data-accent="{acc}"', css)
-            self.assertIn(f'data-accent="{acc}"', html)
         for dom_id in (
-            "std-accent-switch",
-            "accent-grid",
             "bg-mode-seg",
             "density-seg",
             "gen-clock",

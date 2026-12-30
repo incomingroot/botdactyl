@@ -89,21 +89,11 @@
           </div>
           <div class="inline-actions" style="gap:6px;">
             <button type="button" class="icon-btn" id="btn-keys" title="Горячие клавиши (?)">?</button>
-            <button type="button" class="icon-btn" id="btn-theme" title="Переключить тему (Alt+T)">
+            <button type="button" class="icon-btn theme-toggle-btn" id="btn-theme" title="Переключить тему: Чёрно-белая / Бело-голубая (Alt+T)">
               <span class="theme-icon" id="theme-icon" aria-hidden="true">☀</span>
-              <span class="sr-only" id="theme-label">Светлая тема</span>
+              <span class="sr-only" id="theme-label">Бело-голубая тема</span>
             </button>
           </div>
-        </div>
-
-        <!-- Quick Standard Palette Toggle (Monochrome / White-Blue) -->
-        <div class="std-accent-switch" id="std-accent-switch" role="group" aria-label="Стандартный оттенок">
-          <button type="button" class="std-sw active" data-accent="mono" title="Чёрно-белый (Alt+A)">
-            <span class="sw-dot sw-mono" aria-hidden="true"></span><span>Ч/Б</span>
-          </button>
-          <button type="button" class="std-sw" data-accent="ice" title="Бело-голубой (Alt+A)">
-            <span class="sw-dot sw-ice" aria-hidden="true"></span><span>Голубой</span>
-          </button>
         </div>
 
         <!-- Quick Command Palette Search -->
@@ -272,6 +262,7 @@
             <div class="srv-toolbar">
               <div class="srv-toolbar-left">
                 <input type="search" class="slim-input wide" id="srv-search" placeholder="Поиск по имени, ID или команде…">
+                <button type="button" class="outline-btn sm hidden" id="srv-reset-filters">Сбросить</button>
                 <p class="sub-note" id="srv-meta-line">Всего: 0 · Запущено: 0 · Сбоев: 0 · Ресурсы: 0 МБ</p>
               </div>
               <div class="seg" id="srv-status-filter">
@@ -304,7 +295,7 @@
                 <span class="state-chip" id="sd-status"><i class="s-dot"></i><span>Offline</span></span>
               </div>
               <h1 class="page-title"><span id="sd-name">Server</span> <span class="title-accent" id="sd-subhead">console</span></h1>
-              <p class="sub-note mono" id="sd-id">—</p>
+              <p class="sub-note mono"><button type="button" class="copy-chip mono" id="sd-id" title="Скопировать ID контейнера">—</button></p>
             </div>
             <div class="power-row">
               <button type="button" class="pwr-btn start" id="pwr-start">Start</button>
@@ -338,6 +329,8 @@
                 <div class="box-title-row">
                   <span class="micro-label">STDOUT / STDERR</span>
                   <span class="mini-status" id="log-pill"><i class="s-dot" id="log-dot"></i><span id="log-state">Подкл…</span></span>
+                  <button type="button" class="err-count-pill mono" id="log-err-badge" title="Нажмите, чтобы показать только ошибки">ERR: 0</button>
+                  <span class="sub-note mono" id="log-count">0 стр.</span>
                 </div>
                 <div class="inline-actions wrap">
                   <select class="slim-input" id="log-level" title="Уровень логов">
@@ -350,6 +343,7 @@
                   <input type="search" class="slim-input" id="log-filter" placeholder="Фильтр…">
                   <label class="chk"><input type="checkbox" id="log-wrap" checked><span>Перенос</span></label>
                   <label class="chk"><input type="checkbox" id="log-auto" checked><span>Авто</span></label>
+                  <button type="button" class="outline-btn sm" id="log-bottom" title="Прокрутить вниз">↓ Вниз</button>
                   <button type="button" class="outline-btn sm" id="log-copy">Копировать</button>
                   <a class="outline-btn sm" id="log-dl" href="#" download>Скачать</a>
                   <button type="button" class="outline-btn sm" id="log-clear">Очистить</button>
@@ -382,6 +376,7 @@
                   <button type="button" class="outline-btn accent sm" id="fm-new-file">+ Файл</button>
                   <label class="outline-btn sm upload-lbl">Загрузить<input type="file" id="fm-upload-file" class="hidden"></label>
                   <label class="outline-btn sm upload-lbl">ZIP<input type="file" id="fm-upload-zip" accept=".zip" class="hidden"></label>
+                  <a class="outline-btn sm" id="fm-dl-zip" href="#" download title="Скачать весь /app архивом (без venv и кэша)">Скачать .zip</a>
                   <button type="button" class="outline-btn sm" id="fm-git-btn">Git Clone</button>
                 </div>
               </div>
@@ -419,8 +414,17 @@
                   <span class="ide-dirty hidden" id="ed-dirty">• Не сохранено</span>
                 </div>
                 <div class="inline-actions wrap">
-                  <span class="sub-note">Ctrl+S · Ctrl+/</span>
+                  <select class="slim-input" id="ed-snippets" title="Вставить шаблон кода" style="width:auto;min-width:128px;">
+                    <option value="">+ Сниппет…</option>
+                    <option value="aiogram">aiogram echo</option>
+                    <option value="logging">Logging setup</option>
+                    <option value="dotenv">Load .env</option>
+                    <option value="asyncio">asyncio.run()</option>
+                  </select>
+                  <button type="button" class="outline-btn sm hidden" id="ed-fmt-json" title="Отформатировать JSON">Форматировать</button>
                   <button type="button" class="outline-btn sm" id="ed-check" title="Проверить синтаксис Python без запуска кода">Проверить код</button>
+                  <label class="chk"><input type="checkbox" id="ed-wrap"><span>Перенос</span></label>
+                  <button type="button" class="outline-btn sm" id="ed-fullscreen" title="Развернуть редактор">⛶</button>
                   <a class="outline-btn sm" id="ed-dl" href="#" download>Скачать</a>
                   <button type="button" class="btn-primary sm" id="ed-save">Сохранить</button>
                 </div>
@@ -495,6 +499,7 @@
                 </div>
                 <div class="inline-actions wrap">
                   <input type="search" class="slim-input" id="pkg-search" placeholder="Фильтр пакета…">
+                  <button type="button" class="outline-btn sm" id="pkg-freeze" title="Скопировать список name==version для requirements.txt">Копировать freeze</button>
                   <button type="button" class="outline-btn sm" id="pkg-refresh">Обновить</button>
                 </div>
               </div>
@@ -884,23 +889,15 @@
             </div>
 
             <div class="appearance-block">
-              <div class="box-head" style="margin-bottom:10px;">
+              <div class="single-theme-row">
                 <div>
-                  <span class="micro-label">ОТТЕНОК ОФОРМЛЕНИЯ</span>
-                  <p class="sub-note">Спокойные рабочие палитры без кислотного неона. Стандартные — <b>Чёрно-белый</b> и <b>Бело-голубой</b> (также переключаются вверху левой панели).</p>
+                  <span class="micro-label">ТЕМА ОФОРМЛЕНИЯ</span>
+                  <p class="sub-note">Одна кнопка переключает <b>Тёмную (Чёрно-белую)</b> и <b>Светлую (Бело-голубую)</b> темы с плавным круговым переходом.</p>
                 </div>
-              </div>
-              <div class="accent-grid" id="accent-grid" role="radiogroup" aria-label="Оттенок оформления">
-                <button type="button" class="accent-card active" data-accent="mono"><span class="ac-sw sw-mono"></span><span class="ac-meta"><strong>Чёрно-белый</strong><small>Стандарт</small></span></button>
-                <button type="button" class="accent-card" data-accent="ice"><span class="ac-sw sw-ice"></span><span class="ac-meta"><strong>Бело-голубой</strong><small>Стандарт</small></span></button>
-                <button type="button" class="accent-card" data-accent="slate"><span class="ac-sw sw-slate"></span><span class="ac-meta"><strong>Стальной</strong><small>Нейтральный</small></span></button>
-                <button type="button" class="accent-card" data-accent="cobalt"><span class="ac-sw sw-cobalt"></span><span class="ac-meta"><strong>Кобальт</strong><small>Синий</small></span></button>
-                <button type="button" class="accent-card" data-accent="teal"><span class="ac-sw sw-teal"></span><span class="ac-meta"><strong>Сланец</strong><small>Remnawave</small></span></button>
-                <button type="button" class="accent-card" data-accent="emerald"><span class="ac-sw sw-emerald"></span><span class="ac-meta"><strong>Хвойный</strong><small>Спокойный</small></span></button>
-                <button type="button" class="accent-card" data-accent="olive"><span class="ac-sw sw-olive"></span><span class="ac-meta"><strong>Олива</strong><small>Графит</small></span></button>
-                <button type="button" class="accent-card" data-accent="amber"><span class="ac-sw sw-amber"></span><span class="ac-meta"><strong>Янтарь</strong><small>Тёплый</small></span></button>
-                <button type="button" class="accent-card" data-accent="terracotta"><span class="ac-sw sw-terracotta"></span><span class="ac-meta"><strong>Терракота</strong><small>Медь</small></span></button>
-                <button type="button" class="accent-card" data-accent="burgundy"><span class="ac-sw sw-burgundy"></span><span class="ac-meta"><strong>Бордо</strong><small>Глубокий</small></span></button>
+                <button type="button" class="btn-primary sm" id="gen-theme-btn">
+                  <span id="gen-theme-icon" aria-hidden="true">☀</span>
+                  <span id="gen-theme-state">Переключить на светлую</span>
+                </button>
               </div>
               <div class="split-2" style="margin-top:14px;">
                 <div class="field">
@@ -913,9 +910,12 @@
                 </div>
                 <div class="field">
                   <span>Плотность интерфейса</span>
-                  <div class="seg" id="density-seg" style="width:fit-content;">
-                    <button type="button" class="active" data-density="comfortable">Обычная</button>
-                    <button type="button" data-density="compact">Компактная</button>
+                  <div class="inline-actions wrap">
+                    <div class="seg" id="density-seg" style="width:fit-content;">
+                      <button type="button" class="active" data-density="comfortable">Обычная</button>
+                      <button type="button" data-density="compact">Компактная</button>
+                    </div>
+                    <button type="button" class="outline-btn sm" id="gen-reset-ui">Сбросить вид</button>
                   </div>
                 </div>
               </div>
@@ -1203,8 +1203,15 @@
 
           <div class="surface-box">
             <div class="box-head">
-              <span class="micro-label">СВЕДЕНИЯ О СЕРВЕРЕ</span>
-              <a class="outline-btn sm" id="btn-sys-diag" href="/api/settings/system/diagnostics" download>Скачать диагностику</a>
+              <div class="box-title-row">
+                <span class="micro-label">СВЕДЕНИЯ О СЕРВЕРЕ</span>
+                <span class="state-chip mono" id="sys-latency">Пинг: —</span>
+              </div>
+              <div class="inline-actions wrap">
+                <button type="button" class="outline-btn sm" id="btn-sys-ping">Проверить пинг</button>
+                <button type="button" class="outline-btn sm" id="btn-sys-export-cfg">Экспорт настроек</button>
+                <a class="outline-btn sm" id="btn-sys-diag" href="/api/settings/system/diagnostics" download>Скачать диагностику</a>
+              </div>
             </div>
             <dl class="kv-grid">
               <div><dt>Hostname</dt><dd id="sys-host" class="mono">—</dd></div>
@@ -1283,8 +1290,7 @@
       </div>
       <dl class="keys-list">
         <div><dt>Быстрый поиск и команды</dt><dd><kbd class="kbd-chip mono">Ctrl+K</kbd></dd></div>
-        <div><dt>Светлая / тёмная тема</dt><dd><kbd class="kbd-chip mono">Alt+T</kbd></dd></div>
-        <div><dt>Ч/Б ↔ Бело-голубой</dt><dd><kbd class="kbd-chip mono">Alt+A</kbd></dd></div>
+        <div><dt>Тёмная Ч/Б ↔ Светлая бело-голубая</dt><dd><kbd class="kbd-chip mono">Alt+T</kbd></dd></div>
         <div><dt>Серверы и боты</dt><dd><kbd class="kbd-chip mono">Alt+1</kbd></dd></div>
         <div><dt>Состояние VPS</dt><dd><kbd class="kbd-chip mono">Alt+2</kbd></dd></div>
         <div><dt>Настройки панели</dt><dd><kbd class="kbd-chip mono">Alt+3</kbd></dd></div>

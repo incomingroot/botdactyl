@@ -981,6 +981,18 @@ class Handler(BaseHTTPRequestHandler):
                 if not self._require_inst(s, m.group(1)):
                     return
                 self._exec(lambda: mgr.read_file(m.group(1), unquote((qs.get("path") or [""])[0]))); return
+            m = re.fullmatch(r"/api/instances/([a-z0-9]+)/files/archive", path)
+            if m:
+                if not self._require_inst(s, m.group(1)):
+                    return
+                try:
+                    fname, data = mgr.export_app_zip(m.group(1))
+                    self._bytes(data, "application/zip", filename=fname)
+                except (KeyError, FileNotFoundError) as e:
+                    self._json({"error": str(e)}, HTTPStatus.NOT_FOUND)
+                except ValueError as e:
+                    self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+                return
             m = re.fullmatch(r"/api/instances/([a-z0-9]+)/file/download", path)
             if m:
                 if not self._require_inst(s, m.group(1)):

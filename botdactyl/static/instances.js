@@ -296,13 +296,24 @@
       filesBtn.type = "button";
       filesBtn.onclick = (e) => { e.stopPropagation(); openInstance(s.id, "files"); };
       const isRun = s.status === "running" || s.status === "starting";
+      let rstBtn = null;
+      if (isRun) {
+        rstBtn = el("button", "outline-btn sm srv-hide-md", "↻");
+        rstBtn.type = "button";
+        rstBtn.title = "Перезапустить";
+        rstBtn.onclick = async (e) => {
+          e.stopPropagation();
+          try { await B.api(`/api/instances/${s.id}/restart`, { method: "POST", json: {} }); B.toast("Перезапущен"); refresh(); } catch (err) { B.toast(err.message, true); }
+        };
+      }
       const qBtn = el("button", `outline-btn sm ${isRun ? "warn" : "accent"}`, isRun ? "Stop" : "Start");
       qBtn.type = "button";
       qBtn.onclick = async (e) => {
         e.stopPropagation();
         try { await B.api(`/api/instances/${s.id}/${isRun ? "stop" : "start"}`, { method: "POST", json: {} }); refresh(); } catch (err) { B.toast(err.message, true); }
       };
-      acts.append(pinBtn, pill, filesBtn, qBtn);
+      if (rstBtn) acts.append(pinBtn, pill, filesBtn, rstBtn, qBtn);
+      else acts.append(pinBtn, pill, filesBtn, qBtn);
       row.append(t, c1, c2, c3, acts);
       row.onclick = () => openInstance(s.id, "console");
       wrap.appendChild(row);
@@ -357,6 +368,7 @@
     if ($("is-meta-venv")) $("is-meta-venv").textContent = inst.has_venv ? "Изолированный venv" : "Системный Python";
     if ($("is-meta-commit")) $("is-meta-commit").textContent = inst.curr_commit ? inst.curr_commit.slice(0, 8) : "—";
     if ($("is-dl-logs")) $("is-dl-logs").href = `/api/instances/${inst.id}/logs/download`;
+    if ($("fm-dl-zip")) $("fm-dl-zip").href = `/api/instances/${inst.id}/files/archive`;
   }
 
   function closeInstance() {
@@ -430,7 +442,13 @@
     const pre = $("console-out");
     const q = S.filter.trim().toLowerCase();
     const rx = LEVEL_RX[S.level] || null;
+    const errCount = S.lines.reduce((n, l) => n + (LEVEL_RX.ERROR.test(l) ? 1 : 0), 0);
+    if ($("log-err-badge")) {
+      $("log-err-badge").textContent = `ERR: ${errCount}`;
+      $("log-err-badge").classList.toggle("has-err", errCount > 0);
+    }
     const out = S.lines.filter((l) => (!rx || rx.test(l)) && (!q || l.toLowerCase().includes(q)));
+    if ($("log-count")) $("log-count").textContent = out.length === S.lines.length ? `${S.lines.length} стр.` : `${out.length} / ${S.lines.length} стр.`;
     pre.textContent = "";
     if (!out.length) {
       pre.textContent = "Консоль пуста. Нажми Start для запуска контейнера.";
@@ -580,6 +598,8 @@
       $("ed-path").textContent = r.path;
       $("ed-dl").href = dlUrl;
       if ($("ed-check")) $("ed-check").classList.toggle("hidden", !/\.(py|pyw)$/i.test(r.path));
+      if ($("ed-snippets")) $("ed-snippets").classList.toggle("hidden", !/\.(py|pyw)$/i.test(r.path));
+      if ($("ed-fmt-json")) $("ed-fmt-json").classList.toggle("hidden", !/\.json$/i.test(r.path));
       if ($("ed-check-msg")) { $("ed-check-msg").classList.add("hidden"); $("ed-check-msg").textContent = ""; }
       $("fm-browser").classList.add("hidden");
       $("fm-binary").classList.add("hidden");
@@ -719,12 +739,37 @@
     try { const r = await B.api("/api/instances/bulk", { method: "POST", json: { action: "stop_all" } }); B.toast(`Остановлено: ${r.affected.length}`); refresh(); } catch (e) { B.toast(e.message, true); }
   };
   $("btn-srv-refresh").onclick = () => { refresh(); B.toast("Обновлено"); };
-  $("srv-search").oninput = (e) => { S.srvQuery = e.target.value; renderList(); };
+  $("srv-search").oninput = (e) => {
+    S.srvQuery = e.target.value;
+    if ($("srv-reset-filters")) $("srv-reset-filters").classList.toggle("hidden", !S.srvQuery && S.srvStatus === "all");
+    renderList();
+  };
   $("srv-status-filter").onclick = (e) => {
     const b = e.target.closest("button"); if (!b) return;
     S.srvStatus = b.dataset.st || "all";
     for (const x of $("srv-status-filter").querySelectorAll("button")) x.classList.toggle("active", x === b);
+    if ($("srv-reset-filters")) $("srv-reset-filters").classList.toggle("hidden", !S.srvQuery && S.srvStatus === "all");
     renderList();
+  };
+  if ($("srv-reset-filters")) $("srv-reset-filters").onclick = () => {
+    S.srvQuery = ""; S.srvStatus = "all";
+    $("srv-search").value = "";
+    for (const x of $("srv-status-filter").querySelectorAll("button")) x.classList.toggle("active", x.dataset.st === "all");
+    $("srv-reset-filters").classList.add("hidden");
+    renderList();
+  };
+  if ($("sd-id")) $("sd-id").onclick = async () => {
+    if (!S.cur?.id) return;
+    try { await navigator.clipboard.writeText(S.cur.id); B.toast(`ID скопирован: ${S.cur.id}`); } catch {}
+  };
+  if ($("log-err-badge")) $("log-err-badge").onclick = () => {
+    S.level = S.level === "ERROR" ? "ALL" : "ERROR";
+    if ($("log-level")) $("log-level").value = S.level;
+    renderConsole();
+  };
+  if ($("log-bottom")) $("log-bottom").onclick = () => {
+    const pre = $("console-out");
+    pre.scrollTo({ top: pre.scrollHeight, behavior: "smooth" });
   };
   $("log-wrap").onchange = (e) => $("console-out").classList.toggle("nowrap", !e.target.checked);
   $("log-copy").onclick = async () => {
@@ -845,7 +890,58 @@
     } catch (e) { B.toast(e.message, true); }
   };
   if ($("pkg-search")) $("pkg-search").oninput = (e) => { S.pkgQuery = e.target.value; renderPackages(); };
+  if ($("pkg-freeze")) $("pkg-freeze").onclick = async () => {
+    if (!S.pkgs.length) { B.toast("Список пакетов пуст"); return; }
+    const txt = S.pkgs.map((p) => `${p.name}==${p.version}`).join("\n") + "\n";
+    try { await navigator.clipboard.writeText(txt); B.toast("pip freeze скопирован"); } catch { B.toast("Не удалось скопировать", true); }
+  };
   if ($("pkg-refresh")) $("pkg-refresh").onclick = () => { loadPackages(); B.toast("Список пакетов обновлён"); };
+  const PY_SNIPPETS = {
+    aiogram: 'import asyncio\nimport os\nfrom aiogram import Bot, Dispatcher, types\n\n\nasync def main() -> None:\n    bot = Bot(token=os.environ["BOT_TOKEN"])\n    dp = Dispatcher()\n\n    @dp.message()\n    async def echo(message: types.Message) -> None:\n        await message.answer(message.text or "OK")\n\n    await dp.start_polling(bot)\n\n\nif __name__ == "__main__":\n    asyncio.run(main())\n',
+    logging: 'import logging\n\nlogging.basicConfig(\n    level=logging.INFO,\n    format="%(asctime)s %(levelname)s %(name)s: %(message)s",\n)\nlogger = logging.getLogger(__name__)\n',
+    dotenv: 'import os\nfrom pathlib import Path\n\n\ndef load_env(path: str = ".env") -> None:\n    p = Path(path)\n    if not p.is_file():\n        return\n    for line in p.read_text(encoding="utf-8").splitlines():\n        line = line.strip()\n        if line and not line.startswith("#") and "=" in line:\n            k, v = line.split("=", 1)\n            os.environ.setdefault(k.strip(), v.strip().strip(\'"\\\'\'))\n',
+    asyncio: 'import asyncio\n\n\nasync def main() -> None:\n    print("Started")\n\n\nif __name__ == "__main__":\n    asyncio.run(main())\n',
+  };
+  if ($("ed-snippets")) $("ed-snippets").onchange = (e) => {
+    const key = e.target.value; e.target.value = "";
+    const code = PY_SNIPPETS[key];
+    if (!code) return;
+    const ta = $("ed-area");
+    const s = ta.selectionStart || 0, en = ta.selectionEnd || 0;
+    const next = ta.value.slice(0, s) + code + ta.value.slice(en);
+    editor.setDocument(S.editPath || "bot.py", next);
+    editor.setDirty(true);
+    ta.focus();
+    ta.setSelectionRange(s + code.length, s + code.length);
+    B.toast(`Сниппет вставлен: ${key}`);
+  };
+  if ($("ed-fmt-json")) $("ed-fmt-json").onclick = () => {
+    const msg = $("ed-check-msg");
+    try {
+      const pretty = JSON.stringify(JSON.parse(editor.getValue()), null, 2) + "\n";
+      editor.setDocument(S.editPath || "config.json", pretty);
+      editor.setDirty(true);
+      msg.className = "alert alert-ok"; msg.textContent = "✓ JSON отформатирован"; msg.classList.remove("hidden");
+    } catch (err) {
+      msg.className = "alert alert-err"; msg.textContent = `✗ Ошибка JSON: ${err.message}`; msg.classList.remove("hidden");
+    }
+  };
+  if ($("ed-wrap")) $("ed-wrap").onchange = (e) => {
+    const sh = document.querySelector("#fm-editor .ide-shell");
+    if (sh) sh.classList.toggle("wrap", e.target.checked);
+  };
+  if ($("ed-fullscreen")) $("ed-fullscreen").onclick = () => {
+    const card = $("fm-editor");
+    const on = card.classList.toggle("fullscreen");
+    $("ed-fullscreen").textContent = on ? "✕" : "⛶";
+    $("ed-fullscreen").title = on ? "Выйти из полного экрана (Esc)" : "Развернуть редактор";
+  };
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && $("fm-editor")?.classList.contains("fullscreen")) {
+      $("fm-editor").classList.remove("fullscreen");
+      if ($("ed-fullscreen")) $("ed-fullscreen").textContent = "⛶";
+    }
+  });
   if ($("env-copy-example")) $("env-copy-example").onclick = async () => {
     const items = S.envMode === "raw" ? parseRawEnv($("env-raw-area").value) : S.env;
     const tpl = items.filter((it) => it.key).map((it) => `${it.key}=${it.is_secret ? "" : it.value}`).join("\n");

@@ -1031,6 +1031,39 @@ class InstanceManager:
             raise ValueError("Файл превышает лимит скачивания (16 МБ)")
         return target.name, target.read_bytes()
 
+    def export_app_zip(self, inst_id: str, max_bytes: int = 64 * 1024 * 1024) -> tuple[str, bytes]:
+        """Export container /app directory as a safe ZIP archive (skips venv/cache/.git)."""
+        inst = self.db.get_instance(inst_id)
+        if not inst:
+            raise KeyError("Контейнер не найден")
+        app_dir = self._app_dir(inst_id).resolve()
+        buf = io.BytesIO()
+        total = 0
+        count = 0
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            if app_dir.is_dir():
+                for root, dirs, files in os.walk(app_dir, followlinks=False):
+                    dirs[:] = sorted(d for d in dirs if d not in HIDDEN_DIRS)
+                    for fname in sorted(files):
+                        fp = Path(root) / fname
+                        if fp.is_symlink() or not fp.is_file():
+                            continue
+                        try:
+                            resolved = fp.resolve()
+                            if app_dir not in resolved.parents:
+                                continue
+                            sz = resolved.stat().st_size
+                        except OSError:
+                            continue
+                        total += sz
+                        count += 1
+                        if total > max_bytes or count > MAX_ZIP_FILES:
+                            raise ValueError("Проект превышает лимит архивации (64 МБ / 1500 файлов)")
+                        arcname = fp.relative_to(app_dir).as_posix()
+                        zf.write(resolved, arcname)
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(inst.get("name") or inst_id)).strip("-") or inst_id
+        return f"{safe_name}-{inst_id}.zip", buf.getvalue()
+
     def write_file(self, inst_id: str, rel_path: str, content: str) -> dict[str, Any]:
         if not self.db.get_instance(inst_id):
             raise KeyError("Контейнер не найден")

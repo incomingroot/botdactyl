@@ -1,44 +1,6 @@
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const ACCENTS = ["mono", "ice", "slate", "cobalt", "teal", "emerald", "olive", "amber", "terracotta", "burgundy"];
-  const state = { csrf: "", tab: "servers", hist: [], dbHist: [], range: 120, dbRange: "", procSort: "cpu", procQuery: "", svcFilter: "all", portScope: "all", portQuery: "", paused: false, sse: null, latest: null, toastTimer: null, charts: {}, chartHover: {}, role: "admin", version: "", theme: "dark", accent: "mono", bgMode: "normal", density: "comfortable", tz: "UTC" };
-
-  function syncAppearanceUI() {
-    document.querySelectorAll("#std-accent-switch .std-sw").forEach((b) => b.classList.toggle("active", b.dataset.accent === state.accent));
-    document.querySelectorAll("#accent-grid .accent-card").forEach((b) => b.classList.toggle("active", b.dataset.accent === state.accent));
-    document.querySelectorAll("#bg-mode-seg button").forEach((b) => b.classList.toggle("active", b.dataset.bg === state.bgMode));
-    document.querySelectorAll("#density-seg button").forEach((b) => b.classList.toggle("active", b.dataset.density === state.density));
-  }
-  function applyAppearance(opts = {}, persistLocal = true) {
-    const acc = ACCENTS.includes(opts.accent) ? opts.accent : state.accent;
-    const bgM = ["calm", "normal", "vivid"].includes(opts.bg_intensity || opts.bgMode) ? (opts.bg_intensity || opts.bgMode) : state.bgMode;
-    const dens = ["comfortable", "compact"].includes(opts.ui_density || opts.density) ? (opts.ui_density || opts.density) : state.density;
-    state.accent = acc; state.bgMode = bgM; state.density = dens;
-    document.documentElement.setAttribute("data-accent", acc);
-    document.documentElement.setAttribute("data-bg", bgM);
-    document.documentElement.setAttribute("data-density", dens);
-    if (persistLocal) {
-      try {
-        localStorage.setItem("bd_accent", acc);
-        localStorage.setItem("bd_bg", bgM);
-        localStorage.setItem("bd_density", dens);
-      } catch {}
-    }
-    syncAppearanceUI();
-    if (state.tab === "vps") setTimeout(drawCharts, 20);
-    if (window.BD && typeof window.BD.onThemeChange === "function") window.BD.onThemeChange(state.theme);
-  }
-  applyAppearance((() => {
-    try {
-      return {
-        accent: localStorage.getItem("bd_accent") || "mono",
-        bg_intensity: localStorage.getItem("bd_bg") || "normal",
-        ui_density: localStorage.getItem("bd_density") || "comfortable",
-      };
-    } catch { return {}; }
-  })(), false);
-
   function updateGenClock() {
     const node = $("gen-clock");
     if (!node) return;
@@ -51,33 +13,104 @@
   setInterval(updateGenClock, 1000);
 
   let themeAnimTimer = null;
-  function applyTheme(theme, animate = false) {
+  const state = { csrf: "", tab: "servers", hist: [], dbHist: [], range: 120, dbRange: "", procSort: "cpu", procQuery: "", svcFilter: "all", portScope: "all", portQuery: "", paused: false, sse: null, latest: null, toastTimer: null, charts: {}, chartHover: {}, role: "admin", version: "", theme: "dark", bgMode: "normal", density: "comfortable", tz: "UTC" };
+
+  function syncThemeUI() {
+    const isLight = state.theme === "light";
+    const icon = $("theme-icon"), lbl = $("theme-label"), bt = $("btn-theme");
+    if (icon) icon.textContent = isLight ? "☾" : "☀";
+    if (lbl) lbl.textContent = isLight ? "Тёмная (Ч/Б)" : "Светлая (Бело-голубая)";
+    if (bt) bt.title = isLight ? "Переключить на тёмную Ч/Б тему (Alt+T)" : "Переключить на светлую бело-голубую тему (Alt+T)";
+    const gi = $("gen-theme-icon"), gs = $("gen-theme-state");
+    if (gi) gi.textContent = isLight ? "☾" : "☀";
+    if (gs) gs.textContent = isLight ? "Тёмная (Ч/Б)" : "Светлая (Бело-голубая)";
+  }
+
+  function applyTheme(theme, animate = false, originEvt = null) {
     const next = theme === "light" ? "light" : "dark";
     const doSwap = () => {
       state.theme = next;
-      if (state.theme === "light") document.documentElement.setAttribute("data-theme", "light");
-      else document.documentElement.removeAttribute("data-theme");
-      try { localStorage.setItem("bd_theme", state.theme); } catch {}
-      const icon = $("theme-icon");
-      const lbl = $("theme-label");
-      if (icon) icon.textContent = state.theme === "light" ? "☾" : "☀";
-      if (lbl) lbl.textContent = state.theme === "light" ? "Тёмная тема" : "Светлая тема";
-      const bt = $("btn-theme");
-      if (bt) bt.title = state.theme === "light" ? "Тёмная тема (Alt+T)" : "Светлая тема (Alt+T)";
-      if (state.tab === "vps") setTimeout(drawCharts, 20);
-      if (window.BD && typeof window.BD.onThemeChange === "function") window.BD.onThemeChange(state.theme);
+      if (next === "light") {
+        document.documentElement.setAttribute("data-theme", "light");
+        document.documentElement.setAttribute("data-accent", "ice");
+      } else {
+        document.documentElement.removeAttribute("data-theme");
+        document.documentElement.setAttribute("data-accent", "mono");
+      }
+      try { localStorage.setItem("bd_theme", next); } catch {}
+      syncThemeUI();
+      if (state.tab === "vps") setTimeout(drawCharts, 25);
+      if (window.BD && typeof window.BD.onThemeChange === "function") window.BD.onThemeChange(next);
     };
-    if (!animate) { doSwap(); return; }
+
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!animate || reduced) { doSwap(); return; }
+
+    // Determine radial circle origin from click event or theme button center
+    let ox = window.innerWidth / 2, oy = 40;
+    const refEl = (originEvt && originEvt.currentTarget && originEvt.currentTarget.getBoundingClientRect) ? originEvt.currentTarget : $("btn-theme");
+    if (originEvt && Number.isFinite(originEvt.clientX) && originEvt.clientX > 0) {
+      ox = originEvt.clientX; oy = originEvt.clientY;
+    } else if (refEl) {
+      const r = refEl.getBoundingClientRect();
+      ox = r.left + r.width / 2; oy = r.top + r.height / 2;
+    }
+    const endR = Math.hypot(Math.max(ox, window.innerWidth - ox), Math.max(oy, window.innerHeight - oy));
+
+    if (typeof document.startViewTransition === "function") {
+      try {
+        const vt = document.startViewTransition(doSwap);
+        vt.ready.then(() => {
+          document.documentElement.animate(
+            { clipPath: [`circle(0px at ${ox}px ${oy}px)`, `circle(${endR}px at ${ox}px ${oy}px)`] },
+            { duration: 680, easing: "cubic-bezier(0.16, 1, 0.3, 1)", pseudoElement: "::view-transition-new(root)" }
+          );
+        }).catch(() => {});
+        return;
+      } catch {}
+    }
+
+    // Smooth expanding circle fallback for browsers without View Transitions API
+    const rip = document.createElement("div");
+    rip.className = "theme-ripple";
+    rip.style.left = `${ox}px`;
+    rip.style.top = `${oy}px`;
+    rip.style.width = rip.style.height = `${endR * 2}px`;
+    rip.style.background = next === "light" ? "#eff6fc" : "#0a0a0c";
+    document.body.appendChild(rip);
     document.documentElement.classList.add("theme-anim");
     clearTimeout(themeAnimTimer);
-    themeAnimTimer = setTimeout(() => document.documentElement.classList.remove("theme-anim"), 520);
-    if (typeof document.startViewTransition === "function" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      document.startViewTransition(doSwap);
-    } else {
-      doSwap();
-    }
+    themeAnimTimer = setTimeout(() => document.documentElement.classList.remove("theme-anim"), 560);
+    requestAnimationFrame(() => { rip.style.transform = "translate(-50%, -50%) scale(1)"; });
+    setTimeout(() => { doSwap(); rip.style.opacity = "0"; }, 280);
+    setTimeout(() => { rip.remove(); }, 700);
   }
   applyTheme((() => { try { return localStorage.getItem("bd_theme") || "dark"; } catch { return "dark"; } })(), false);
+
+  function syncAppearanceUI() {
+    document.querySelectorAll("#bg-mode-seg button").forEach((b) => b.classList.toggle("active", b.dataset.bg === state.bgMode));
+    document.querySelectorAll("#density-seg button").forEach((b) => b.classList.toggle("active", b.dataset.density === state.density));
+    syncThemeUI();
+  }
+  function applyAppearance(opts = {}, persistLocal = true) {
+    const bgM = ["calm", "normal", "vivid"].includes(opts.bg_intensity || opts.bgMode) ? (opts.bg_intensity || opts.bgMode) : state.bgMode;
+    const dens = ["comfortable", "compact"].includes(opts.ui_density || opts.density) ? (opts.ui_density || opts.density) : state.density;
+    state.bgMode = bgM; state.density = dens;
+    document.documentElement.setAttribute("data-bg", bgM);
+    document.documentElement.setAttribute("data-density", dens);
+    if (persistLocal) {
+      try { localStorage.setItem("bd_bg", bgM); localStorage.setItem("bd_density", dens); } catch {}
+    }
+    syncAppearanceUI();
+  }
+  applyAppearance((() => {
+    try {
+      return {
+        bg_intensity: localStorage.getItem("bd_bg") || "normal",
+        ui_density: localStorage.getItem("bd_density") || "comfortable",
+      };
+    } catch { return {}; }
+  })(), false);
 
   function el(tag, cls, txt) {
     const n = document.createElement(tag);
@@ -264,6 +297,20 @@
     loadSecurityLists();
     loadNotifications();
     loadBackups();
+    measurePing();
+  }
+
+  async function measurePing() {
+    const chip = $("sys-latency");
+    if (!chip) return;
+    const t0 = performance.now();
+    try {
+      await fetch("/api/health", { cache: "no-store" });
+      const ms = Math.max(1, Math.round(performance.now() - t0));
+      chip.textContent = `Пинг: ${ms} мс`;
+    } catch {
+      chip.textContent = "Пинг: ошибка";
+    }
   }
 
   async function loadNotifications() {
@@ -972,17 +1019,10 @@
   };
   $("btn-logout").onclick = async () => { try { await api("/api/auth/logout", { method: "POST", json: {} }); } catch {} showLogin(); };
   $("mobile-menu-btn").onclick = () => document.querySelector(".sidebar").classList.toggle("open");
-  if ($("btn-theme")) $("btn-theme").onclick = () => applyTheme(state.theme === "light" ? "dark" : "light", true);
-  if ($("mobile-theme-btn")) $("mobile-theme-btn").onclick = () => applyTheme(state.theme === "light" ? "dark" : "light", true);
-  if ($("std-accent-switch")) $("std-accent-switch").onclick = (e) => {
-    const b = e.target.closest(".std-sw"); if (!b) return;
-    applyAppearance({ accent: b.dataset.accent }, true);
-    toast(b.dataset.accent === "mono" ? "Оттенок: Чёрно-белый" : "Оттенок: Бело-голубой");
-  };
-  if ($("accent-grid")) $("accent-grid").onclick = (e) => {
-    const b = e.target.closest(".accent-card"); if (!b) return;
-    applyAppearance({ accent: b.dataset.accent }, true);
-  };
+  const toggleTheme = (e) => applyTheme(state.theme === "light" ? "dark" : "light", true, e);
+  if ($("btn-theme")) $("btn-theme").onclick = toggleTheme;
+  if ($("mobile-theme-btn")) $("mobile-theme-btn").onclick = toggleTheme;
+  if ($("gen-theme-btn")) $("gen-theme-btn").onclick = toggleTheme;
   if ($("bg-mode-seg")) $("bg-mode-seg").onclick = (e) => {
     const b = e.target.closest("button"); if (!b) return;
     applyAppearance({ bg_intensity: b.dataset.bg }, true);
@@ -990,6 +1030,28 @@
   if ($("density-seg")) $("density-seg").onclick = (e) => {
     const b = e.target.closest("button"); if (!b) return;
     applyAppearance({ ui_density: b.dataset.density }, true);
+  };
+  if ($("gen-reset-ui")) $("gen-reset-ui").onclick = () => {
+    applyAppearance({ bg_intensity: "normal", ui_density: "comfortable" }, true);
+    toast("Внешний вид сброшен к стандарту");
+  };
+  if ($("btn-sys-ping")) $("btn-sys-ping").onclick = () => measurePing();
+  if ($("btn-sys-export-cfg")) $("btn-sys-export-cfg").onclick = () => {
+    const cfg = {
+      panel_name: $("gen-name")?.value || "BotDactyl",
+      language: $("gen-lang")?.value || "ru",
+      timezone: state.tz || "UTC",
+      theme: state.theme,
+      bg_intensity: state.bgMode,
+      ui_density: state.density,
+    };
+    const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "botdactyl-settings.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    toast("Настройки экспортированы");
   };
   if ($("vps-guide-toggle")) $("vps-guide-toggle").onclick = () => {
     const g = $("vps-guide");
@@ -1082,8 +1144,8 @@
       { label: "Настройки → Система и обновления", meta: `v${state.version || "—"}`, run: () => { switchTab("settings"); openSettingsSub("system"); } },
       { label: "Создать новый сервер / бот", meta: "Действие", run: () => window.BD.openCreateModal && window.BD.openCreateModal() },
       { label: "Проверить обновления из GitHub", meta: "Система", run: () => { switchTab("settings"); openSettingsSub("system"); $("btn-check-updates").click(); } },
-      { label: "Переключить тему (Светлая / Тёмная)", meta: "Alt+T", run: () => applyTheme(state.theme === "light" ? "dark" : "light", true) },
-      { label: "Оттенок: Ч/Б ↔ Бело-голубой", meta: "Alt+A", run: () => applyAppearance({ accent: state.accent === "mono" ? "ice" : "mono" }, true) },
+      { label: "Переключить тему (Тёмная Ч/Б ↔ Светлая бело-голубая)", meta: "Alt+T", run: () => applyTheme(state.theme === "light" ? "dark" : "light", true) },
+      { label: "Проверить пинг до панели", meta: "ms", run: () => { switchTab("settings"); openSettingsSub("system"); measurePing(); } },
       { label: "Горячие клавиши", meta: "?", run: () => openKeys() },
       { label: "Скачать диагностику VPS (без секретов)", meta: "JSON", run: () => { const a = document.createElement("a"); a.href = "/api/settings/system/diagnostics"; a.download = ""; a.click(); } },
       { label: "Обновить метрики VPS", meta: "VPS", run: () => { switchTab("vps"); $("vps-refresh").click(); } },
@@ -1125,7 +1187,6 @@
     const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("cmdk-modal").classList.contains("hidden") ? openCmdk() : closeCmdk(); }
     else if (e.altKey && e.key.toLowerCase() === "t") { e.preventDefault(); applyTheme(state.theme === "light" ? "dark" : "light", true); }
-    else if (e.altKey && e.key.toLowerCase() === "a") { e.preventDefault(); const nx = state.accent === "mono" ? "ice" : "mono"; applyAppearance({ accent: nx }, true); toast(nx === "mono" ? "Оттенок: Чёрно-белый" : "Оттенок: Бело-голубой"); }
     else if (e.altKey && e.key === "1") { e.preventDefault(); switchTab("servers"); }
     else if (e.altKey && e.key === "2") { e.preventDefault(); switchTab("vps"); }
     else if (e.altKey && e.key === "3") { e.preventDefault(); switchTab("settings"); }
@@ -1305,7 +1366,7 @@
           panel_name: $("gen-name").value.trim(),
           language: $("gen-lang").value,
           timezone: $("gen-tz").value,
-          accent: state.accent,
+          accent: state.theme === "light" ? "ice" : "mono",
           bg_intensity: state.bgMode,
           ui_density: state.density,
         },
