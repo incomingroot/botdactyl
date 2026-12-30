@@ -50,6 +50,7 @@ from updater import (
     read_update_status,
     trigger_update_request,
 )
+import vps_fs
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -72,6 +73,7 @@ STATIC_FILES: dict[str, tuple[str, str]] = {
     "/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
     "/editor.js": ("editor.js", "application/javascript; charset=utf-8"),
+    "/vps-files.js": ("vps-files.js", "application/javascript; charset=utf-8"),
     "/instances.js": ("instances.js", "application/javascript; charset=utf-8"),
     "/favicon.svg": ("favicon.svg", "image/svg+xml"),
     "/fonts/botdactyl-sans-cyr.woff2": ("fonts/botdactyl-sans-cyr.woff2", "font/woff2"),
@@ -660,6 +662,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": str(e.args[0] if e.args else "Не найдено")}, HTTPStatus.NOT_FOUND)
         except FileNotFoundError as e:
             self._json({"error": str(e)}, HTTPStatus.NOT_FOUND)
+        except PermissionError as e:
+            self._json({"error": str(e)}, HTTPStatus.FORBIDDEN)
+        except NotADirectoryError as e:
+            self._json({"error": f"Это файл, а не каталог: {e}", "is_file": True}, HTTPStatus.BAD_REQUEST)
+        except IsADirectoryError as e:
+            self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
         except ValueError as e:
             self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
         except Exception as e:
@@ -741,7 +749,7 @@ class Handler(BaseHTTPRequestHandler):
             ver = read_current_version(BASE_DIR)
             html = fp.read_text(encoding="utf-8")
             html = re.sub(
-                r'((?:href|src)="/(?:styles\.css|app\.js|editor\.js|instances\.js))(?:\?v=[^"]*)?(")',
+                r'((?:href|src)="/(?:styles\.css|app\.js|editor\.js|vps-files\.js|instances\.js))(?:\?v=[^"]*)?(")',
                 rf"\1?v={ver}\2",
                 html,
             )
@@ -806,6 +814,32 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"range": rng, "points": panel_db.get_vps_history(self._parse_range_sec(rng))})
         elif path == "/api/vps/stream":
             self._sse_metrics()
+        elif path == "/api/vps/files":
+            if not self._require_admin(s):
+                return
+            d_raw = unquote((qs.get("dir") or ["/"])[0])
+            show_h = (qs.get("hidden") or ["1"])[0] not in ("0", "false", "no")
+            self._exec(lambda: vps_fs.list_dir(d_raw, show_hidden=show_h))
+        elif path == "/api/vps/file":
+            if not self._require_admin(s):
+                return
+            p_raw = unquote((qs.get("path") or [""])[0])
+            self._exec(lambda: vps_fs.read_file(p_raw))
+        elif path == "/api/vps/file/download":
+            if not self._require_admin(s):
+                return
+            p_raw = unquote((qs.get("path") or [""])[0])
+            try:
+                fname, data = vps_fs.download_file(p_raw)
+                self._bytes(data, "application/octet-stream", filename=fname)
+            except (KeyError, FileNotFoundError) as e:
+                self._json({"error": str(e)}, HTTPStatus.NOT_FOUND)
+            except PermissionError as e:
+                self._json({"error": str(e)}, HTTPStatus.FORBIDDEN)
+            except (ValueError, IsADirectoryError) as e:
+                self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+            except Exception as e:
+                self._json({"error": f"Ошибка сервера: {e}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
         elif path == "/api/templates":
             self._json({
                 "templates": [
@@ -1201,6 +1235,45 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Новой версии для установки не найдено")
                 return trigger_update_request(DATA_DIR, s["username"])
             self._exec(act); return
+        if path == "/api/vps/files/mkdir":
+            if not self._require_admin(s):
+                return
+            def act():
+                b = self._read_json()
+                res = vps_fs.mkdir(str(b.get("path", "")))
+                panel_db.log_audit(s["user_id"], s["username"], "vps_fs.mkdir", res.get("path", ""), self._ip())
+                return res
+            self._exec(act); return
+        if path == "/api/vps/files/rename":
+            if not self._require_admin(s):
+                return
+            def act():
+                b = self._read_json()
+                old_p = str(b.get("old_path", ""))
+                new_p = str(b.get("new_path", ""))
+                res = vps_fs.rename_entry(old_p, new_p)
+                panel_db.log_audit(s["user_id"], s["username"], "vps_fs.rename", res.get("path", new_p), self._ip(), old_p)
+                return res
+            self._exec(act); return
+        if path == "/api/vps/files/chmod":
+            if not self._require_admin(s):
+                return
+            def act():
+                b = self._read_json()
+                res = vps_fs.chmod_entry(str(b.get("path", "")), str(b.get("mode", "")))
+                panel_db.log_audit(s["user_id"], s["username"], "vps_fs.chmod", res.get("path", ""), self._ip(), res.get("mode", ""))
+                return res
+            self._exec(act); return
+        if path == "/api/vps/files/upload":
+            if not self._require_admin(s):
+                return
+            def act():
+                p_raw = unquote((qs.get("path") or [""])[0])
+                raw = self._read_body(vps_fs.MAX_VPS_UPLOAD_BYTES)
+                res = vps_fs.upload_raw(p_raw, raw)
+                panel_db.log_audit(s["user_id"], s["username"], "vps_fs.upload", res.get("path", ""), self._ip(), f"{len(raw)}B")
+                return res
+            self._exec(act); return
         if path == "/api/settings/notifications/test":
             if not self._require_admin(s):
                 return
@@ -1368,6 +1441,15 @@ class Handler(BaseHTTPRequestHandler):
             if not self._require_admin(s):
                 return
             self._exec(lambda: save_backup_settings(panel_db, self._read_json())); return
+        if path == "/api/vps/file":
+            if not self._require_admin(s):
+                return
+            def act():
+                b = self._read_json()
+                res = vps_fs.write_file(str(b.get("path", "")), str(b.get("content", "")))
+                panel_db.log_audit(s["user_id"], s["username"], "vps_fs.write", res.get("path", ""), self._ip())
+                return res
+            self._exec(act); return
         m = re.fullmatch(r"/api/instances/([a-z0-9]+)/file", path)
         if m:
             if not self._require_inst(s, m.group(1), need_write=True):
@@ -1392,6 +1474,15 @@ class Handler(BaseHTTPRequestHandler):
         s = self._auth(csrf=True)
         if not s:
             return
+        if path == "/api/vps/file":
+            if not self._require_admin(s):
+                return
+            def act():
+                p_raw = unquote((qs.get("path") or [""])[0])
+                res = vps_fs.delete_entry(p_raw)
+                panel_db.log_audit(s["user_id"], s["username"], "vps_fs.delete", res.get("path", p_raw), self._ip())
+                return {"ok": True, "path": res.get("path", p_raw)}
+            self._exec(act); return
         m_u = re.fullmatch(r"/api/users/([0-9]+)", path)
         if m_u:
             if not self._require_admin(s):
@@ -1420,6 +1511,15 @@ class Handler(BaseHTTPRequestHandler):
         s = self._auth(csrf=True)
         if not s:
             return
+        if path == "/api/vps/file":
+            if not self._require_admin(s):
+                return
+            def act():
+                p_raw = unquote((qs.get("path") or [""])[0])
+                res = vps_fs.delete_entry(p_raw)
+                panel_db.log_audit(s["user_id"], s["username"], "vps_fs.delete", res.get("path", p_raw), self._ip())
+                return {"ok": True, "path": res.get("path", p_raw)}
+            self._exec(act); return
         m_u = re.fullmatch(r"/api/users/([0-9]+)", path)
         if m_u:
             if not self._require_admin(s):

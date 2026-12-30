@@ -183,11 +183,15 @@
       if (hit) hit.classList.add("active");
     },
     getInstances: () => [],
+    getRole: () => state.role,
+    redrawVpsCharts: () => drawCharts(),
     openInstanceById: null,
     onThemeChange: null,
     onServers: null,
     onLeaveServers: null,
     onInstanceSub: null,
+    onVpsTabOpen: null,
+    openVpsFiles: null,
     openCreateModal: null,
   };
 
@@ -226,6 +230,8 @@
     setVersion(meta.version || "");
     $("set-user").value = user;
     if ($("users-rbac-box")) $("users-rbac-box").classList.toggle("hidden", state.role !== "admin");
+    if ($("vps-tab-files-btn")) $("vps-tab-files-btn").classList.toggle("hidden", state.role !== "admin");
+    if (state.role !== "admin" && window.BD.switchVpsSub) window.BD.switchVpsSub("telemetry");
     initCharts();
     api("/api/settings/general").then((g) => {
       const pn = g.panel_name || "BotDactyl";
@@ -266,7 +272,10 @@
     window.BD.setSidebarActive(`#side-nav .nav-item[data-tab="${tab}"]`);
     if (prev === "servers" && tab !== "servers" && window.BD.onLeaveServers) window.BD.onLeaveServers();
     if (tab === "servers" && window.BD.onServers) window.BD.onServers();
-    if (tab === "vps") setTimeout(drawCharts, 30);
+    if (tab === "vps") {
+      if (window.BD.onVpsTabOpen) window.BD.onVpsTabOpen();
+      setTimeout(drawCharts, 30);
+    }
     if (tab === "settings") loadSettings();
   }
 
@@ -504,6 +513,13 @@
     } catch {}
   }
 
+  function stripUiEmojis(s) {
+    return String(s || "")
+      .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2300}-\u{23FF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}]/gu, "")
+      .replace(/\s{2,}/g, " ")
+      .replace(/^ +/, "");
+  }
+
   function renderChangelog(container, text) {
     container.textContent = "";
     const lines = String(text || "").split(/\r?\n/);
@@ -521,7 +537,7 @@
       }
     };
     for (const raw of lines) {
-      const ln = raw.trim();
+      const ln = stripUiEmojis(raw.trim());
       if (!ln) { curUl = null; continue; }
       if (/^#{1,4}\s+/.test(ln)) {
         curUl = null;
@@ -1164,6 +1180,7 @@
     const items = [
       { label: "Серверы и контейнеры", meta: "Раздел", run: () => switchTab("servers") },
       { label: "Состояние VPS", meta: "Телеметрия", run: () => switchTab("vps") },
+      ...(state.role === "admin" ? [{ label: "Файловый менеджер VPS", meta: "/", run: () => window.BD.openVpsFiles ? window.BD.openVpsFiles("/") : switchTab("vps") }] : []),
       { label: "Настройки → Общие", meta: "Настройки", run: () => { switchTab("settings"); openSettingsSub("general"); } },
       { label: "Настройки → Безопасность", meta: "2FA / RBAC / API", run: () => { switchTab("settings"); openSettingsSub("security"); } },
       { label: "Настройки → Уведомления", meta: "Telegram / Discord", run: () => { switchTab("settings"); openSettingsSub("notifications"); } },

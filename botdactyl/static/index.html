@@ -663,6 +663,13 @@
           </div>
         </header>
 
+        <div class="inline-tabs" id="vps-subnav">
+          <button type="button" class="it-btn active" data-vpssub="telemetry">Телеметрия</button>
+          <button type="button" class="it-btn" data-vpssub="files" id="vps-tab-files-btn">Файловый менеджер</button>
+        </div>
+
+        <section id="vpssub-telemetry" class="sub-panel">
+
         <div class="metrics-strip kpi-strip">
           <div class="strip-item kpi-card">
             <div class="kpi-top">
@@ -837,6 +844,85 @@
             <div class="table-wrap"><table class="data-table"><thead><tr><th>Порт</th><th>Сервис</th><th>Доступ</th><th>Адрес</th></tr></thead><tbody id="vps-ports"></tbody></table></div>
           </div>
         </div>
+        </section>
+
+        <section id="vpssub-files" class="sub-panel hidden">
+          <div id="vfm-browser" class="surface-box fm-dropzone form-stack">
+            <div class="fm-drop-hint hidden" id="vfm-drop-hint">Отпустите файл для загрузки в текущий каталог VPS</div>
+            <div class="vfm-top-row">
+              <form id="vfm-path-form" class="vfm-pathbar">
+                <input type="text" id="vfm-path-input" class="mono" value="/" placeholder="/etc/caddy" aria-label="Путь на VPS">
+                <button type="submit" class="outline-btn sm">Перейти</button>
+              </form>
+              <div class="inline-actions wrap">
+                <span class="state-chip mono" id="vfm-mode" title="Режим доступа к файловой системе VPS">root-helper</span>
+                <label class="chk"><input type="checkbox" id="vfm-hidden" checked><span>Скрытые</span></label>
+                <input type="search" class="slim-input" id="vfm-search" placeholder="Фильтр…">
+                <button type="button" class="outline-btn sm" id="vfm-refresh" title="Обновить список">⟳</button>
+                <button type="button" class="outline-btn sm" id="vfm-new-dir">+ Папка</button>
+                <button type="button" class="outline-btn accent sm" id="vfm-new-file">+ Файл</button>
+                <label class="outline-btn sm upload-lbl">Загрузить<input type="file" id="vfm-upload-file" class="hidden"></label>
+              </div>
+            </div>
+            <div class="vfm-nav-row">
+              <div class="breadcrumbs mono" id="vfm-crumbs"></div>
+              <div class="vfm-roots" id="vfm-roots"></div>
+            </div>
+            <div id="vfm-err" class="alert alert-err hidden"></div>
+            <div id="vfm-trunc-note" class="sub-note hidden">Показана первая 1000 объектов. Используйте прямой путь или подкаталог для уточнения.</div>
+            <div class="table-wrap">
+              <table class="data-table fm-table">
+                <thead><tr><th>Имя</th><th class="num fm-hide-sm">Права</th><th class="num fm-hide-sm">Изменён</th><th class="num">Размер</th><th class="num">Действия</th></tr></thead>
+                <tbody id="vfm-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="vfm-binary" class="surface-box form-stack hidden">
+            <div class="box-head">
+              <div class="box-title-row">
+                <button type="button" class="outline-btn sm" id="vfm-bin-back">← Файлы</button>
+                <strong class="mono" id="vfm-bin-path">—</strong>
+              </div>
+              <a class="outline-btn accent sm" id="vfm-bin-dl" href="#" download>Скачать файл</a>
+            </div>
+            <p class="sub-note" id="vfm-bin-note">Бинарный или слишком большой файл — скачайте его локально.</p>
+          </div>
+
+          <div id="vfm-editor" class="surface-box hidden">
+            <div class="box-head">
+              <div class="box-title-row">
+                <button type="button" class="outline-btn sm" id="vfm-ed-back">← Файлы</button>
+                <strong class="mono" id="vfm-ed-path">—</strong>
+                <span class="ide-dirty hidden" id="vfm-ed-dirty">• Не сохранено</span>
+              </div>
+              <div class="inline-actions wrap">
+                <label class="chk"><input type="checkbox" id="vfm-ed-wrap"><span>Перенос</span></label>
+                <button type="button" class="outline-btn sm" id="vfm-ed-fullscreen" title="Развернуть редактор">⛶</button>
+                <a class="outline-btn sm" id="vfm-ed-dl" href="#" download>Скачать</a>
+                <button type="button" class="btn-primary sm" id="vfm-ed-save">Сохранить</button>
+              </div>
+            </div>
+            <div class="ide-shell">
+              <div class="ide-gutter" id="vfm-ed-gutter" aria-hidden="true"><div>1</div></div>
+              <div class="ide-stage">
+                <div class="ide-active-line" id="vfm-ed-active-line" aria-hidden="true"></div>
+                <pre class="ide-highlight" id="vfm-ed-highlight" aria-hidden="true"></pre>
+                <textarea id="vfm-ed-area" class="ide-input" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+              </div>
+            </div>
+            <div class="ide-statusbar mono">
+              <div class="ide-status-group">
+                <span id="vfm-ed-lang">Text</span>
+                <span id="vfm-ed-size">0 стр.</span>
+              </div>
+              <div class="ide-status-group">
+                <span id="vfm-ed-cursor">Ln 1, Col 1</span>
+                <span>UTF-8</span>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
 
       <!-- ==================== TAB: SETTINGS ==================== -->
@@ -1304,6 +1390,7 @@
   <div id="toast" class="toast hidden"></div>
   <script src="/app.js"></script>
   <script src="/editor.js"></script>
+  <script src="/vps-files.js"></script>
   <script src="/instances.js"></script>
 </body>
 </html>

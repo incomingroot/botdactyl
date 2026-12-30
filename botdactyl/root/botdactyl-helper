@@ -8,14 +8,17 @@ runs in its own isolated systemd unit under a dedicated user (bd-<id>).
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -23,10 +26,34 @@ DATA_DIR = Path(os.environ.get("BOTDACTYL_DATA_DIR", "/var/lib/botdactyl"))
 SERVERS_DIR = DATA_DIR / "servers"
 UNITS_DIR = Path(os.environ.get("BOTDACTYL_UNITS_DIR", "/etc/systemd/system"))
 SOCK_PATH = Path(os.environ.get("BOTDACTYL_HELPER_SOCKET", "/run/botdactyl/helper.sock"))
+VPS_FS_ROOT = Path(os.environ.get("BOTDACTYL_VPS_FS_ROOT", "/")).resolve()
 
 BOT_ID_RE = re.compile(r"^[a-z0-9]{6,20}$")
 ALLOWED_PYTHONS = re.compile(r"^/usr/bin/python3(\.\d{1,2})?$")
 UNIT_PREFIX = "botdactyl-bot-"
+
+MAX_HELPER_REQUEST_BYTES = 24 * 1024 * 1024
+MAX_VPS_EDIT_BYTES = 512 * 1024
+MAX_VPS_UPLOAD_BYTES = 12 * 1024 * 1024
+MAX_VPS_LIST_ENTRIES = 1000
+CHMOD_RE = re.compile(r"^[0-7]{3,4}$")
+
+VPS_FS_BLOCKED_PREFIXES = ("/proc", "/sys", "/dev")
+VPS_FS_SECRET_PATHS = (
+    "/etc/shadow",
+    "/etc/gshadow",
+    "/etc/sudoers",
+    "/var/lib/botdactyl/.secret_key",
+    "/var/lib/botdactyl/panel.db",
+    "/var/lib/botdactyl/panel.db-wal",
+    "/var/lib/botdactyl/panel.db-shm",
+    "/var/lib/botdactyl/credentials.txt",
+)
+VPS_FS_PROTECTED_DIRS = {
+    "/", "/bin", "/boot", "/etc", "/etc/botdactyl", "/etc/systemd", "/home",
+    "/lib", "/lib64", "/opt", "/opt/botdactyl", "/root", "/run", "/sbin",
+    "/srv", "/usr", "/var", "/var/lib", "/var/lib/botdactyl",
+}
 
 
 def bot_user(bot_id: str) -> str:
@@ -289,7 +316,372 @@ def dispatch(op: str, params: dict[str, Any]) -> dict[str, Any]:
         _chown_bot_tree(bid)
         return {"ok": True}
 
+    if op == "vps_fs_list":
+        return {"ok": True, **vps_fs_list(str(params.get("dir", "/")), bool(params.get("show_hidden", True)))}
+    if op == "vps_fs_read":
+        return {"ok": True, **vps_fs_read(str(params.get("path", "")))}
+    if op == "vps_fs_write":
+        return {"ok": True, **vps_fs_write(str(params.get("path", "")), str(params.get("content", "")))}
+    if op == "vps_fs_mkdir":
+        return {"ok": True, **vps_fs_mkdir(str(params.get("path", "")))}
+    if op == "vps_fs_rename":
+        return {"ok": True, **vps_fs_rename(str(params.get("old_path", "")), str(params.get("new_path", "")))}
+    if op == "vps_fs_delete":
+        return {"ok": True, **vps_fs_delete(str(params.get("path", "")))}
+    if op == "vps_fs_chmod":
+        return {"ok": True, **vps_fs_chmod(str(params.get("path", "")), str(params.get("mode", "")))}
+    if op == "vps_fs_upload":
+        return {"ok": True, **vps_fs_upload(str(params.get("path", "")), str(params.get("data_b64", "")))}
+    if op == "vps_fs_download":
+        return {"ok": True, **vps_fs_download(str(params.get("path", "")))}
+
     raise ValueError(f"Unsupported operation: {op}")
+
+
+# ==================== VPS File Manager (strict root-helper sandbox rules) ====================
+
+def _vps_root() -> Path:
+    return Path(os.environ.get("BOTDACTYL_VPS_FS_ROOT", str(VPS_FS_ROOT))).resolve()
+
+
+def _vps_norm_logical(raw_path: str) -> str:
+    p = (raw_path or "/").replace("\\", "/").strip()
+    if "\x00" in p:
+        raise ValueError("Некорректный путь")
+    if not p.startswith("/"):
+        p = "/" + p
+    parts: list[str] = []
+    for seg in p.split("/"):
+        if not seg or seg == ".":
+            continue
+        if seg == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(seg)
+    return "/" + "/".join(parts)
+
+
+def _vps_is_blocked_virtual(logical: str) -> bool:
+    for pref in VPS_FS_BLOCKED_PREFIXES:
+        if logical == pref or logical.startswith(pref + "/"):
+            return True
+    return False
+
+
+def _vps_is_secret(logical: str) -> bool:
+    if logical in VPS_FS_SECRET_PATHS:
+        return True
+    # Also guard custom BOTDACTYL_DATA_DIR secret files
+    for fname in (".secret_key", "panel.db", "panel.db-wal", "panel.db-shm", "credentials.txt"):
+        custom = "/" + str((DATA_DIR / fname)).replace("\\", "/").lstrip("/")
+        if logical == custom:
+            return True
+    return False
+
+
+def _vps_to_real(logical: str) -> Path:
+    root = _vps_root()
+    if logical == "/":
+        return root
+    rel = logical.lstrip("/")
+    cand = root.joinpath(*rel.split("/"))
+    # Ensure lexical containment inside root
+    if os.path.normpath(str(cand)) != str(root) and root not in Path(os.path.normpath(str(cand))).parents:
+        raise ValueError("Выход за пределы файловой системы запрещён")
+    return cand
+
+
+def _vps_real_to_logical(real_path: Path) -> str:
+    root = _vps_root()
+    rp = real_path.resolve()
+    if rp == root:
+        return "/"
+    if root not in rp.parents:
+        raise ValueError("Выход за пределы файловой системы запрещён")
+    return "/" + rp.relative_to(root).as_posix()
+
+
+def _vps_check_resolved(real_path: Path, allow_secret: bool = False) -> tuple[str, Path]:
+    resolved = real_path.resolve()
+    resolved_logical = _vps_real_to_logical(resolved)
+    if _vps_is_blocked_virtual(resolved_logical):
+        raise PermissionError("Виртуальные системные каталоги (/proc, /sys, /dev) недоступны")
+    if not allow_secret and _vps_is_secret(resolved_logical):
+        raise PermissionError("Файл защищён политикой безопасности панели")
+    return resolved_logical, resolved
+
+
+def _vps_resolve_path(raw_path: str, *, allow_root: bool = False, follow_links: bool = True, allow_secret: bool = False) -> tuple[str, Path]:
+    logical = _vps_norm_logical(raw_path)
+    if not allow_root and logical == "/":
+        raise ValueError("Нельзя изменить корневой каталог /")
+    if _vps_is_blocked_virtual(logical):
+        raise PermissionError("Виртуальные системные каталоги (/proc, /sys, /dev) недоступны")
+    if not allow_secret and _vps_is_secret(logical):
+        raise PermissionError("Файл защищён политикой безопасности панели")
+    real_path = _vps_to_real(logical)
+    if follow_links:
+        resolved_logical, resolved = _vps_check_resolved(real_path, allow_secret=allow_secret)
+        return logical, resolved if logical != resolved_logical else real_path
+    return logical, real_path
+
+
+def _vps_owner_names(st: os.stat_result) -> tuple[str, str]:
+    owner = str(st.st_uid)
+    group = str(st.st_gid)
+    try:
+        import pwd
+        owner = pwd.getpwuid(st.st_uid).pw_name
+    except (ImportError, KeyError, OSError):
+        pass
+    try:
+        import grp
+        group = grp.getgrgid(st.st_gid).gr_name
+    except (ImportError, KeyError, OSError):
+        pass
+    return owner, group
+
+
+def _vps_quick_roots() -> list[str]:
+    candidates = ["/", "/root", "/home", "/etc", "/etc/caddy", "/var/log", "/opt", "/tmp", "/var/lib/botdactyl/servers"]
+    out: list[str] = []
+    for c in candidates:
+        try:
+            rp = _vps_to_real(c)
+            if rp.is_dir():
+                out.append(c)
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def _vps_atomic_write(target: Path, data: bytes, new_mode: int = 0o644) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    prev_mode: int | None = None
+    prev_uid: int | None = None
+    prev_gid: int | None = None
+    if target.exists() and not target.is_symlink():
+        try:
+            st = target.stat()
+            prev_mode = stat.S_IMODE(st.st_mode)
+            prev_uid, prev_gid = st.st_uid, st.st_gid
+        except OSError:
+            pass
+    fd, tmp_name = tempfile.mkstemp(prefix=".bd-tmp-", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        try:
+            os.chmod(tmp_name, prev_mode if prev_mode is not None else new_mode)
+        except OSError:
+            pass
+        if prev_uid is not None and prev_gid is not None and hasattr(os, "geteuid") and os.geteuid() == 0:
+            try:
+                os.chown(tmp_name, prev_uid, prev_gid)
+            except OSError:
+                pass
+        os.replace(tmp_name, str(target))
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def vps_fs_list(raw_dir: str = "/", show_hidden: bool = True) -> dict[str, Any]:
+    logical, real_dir = _vps_resolve_path(raw_dir or "/", allow_root=True, follow_links=True, allow_secret=True)
+    if _vps_is_blocked_virtual(logical):
+        raise PermissionError("Виртуальные системные каталоги (/proc, /sys, /dev) недоступны")
+    if not real_dir.exists():
+        raise FileNotFoundError("Каталог не найден")
+    if not real_dir.is_dir():
+        raise NotADirectoryError(logical)
+    entries: list[dict[str, Any]] = []
+    truncated = False
+    try:
+        names = sorted(os.listdir(str(real_dir)))
+    except PermissionError:
+        raise PermissionError("Нет прав на чтение каталога")
+    raw_items: list[tuple[int, str, dict[str, Any]]] = []
+    for name in names:
+        if not show_hidden and name.startswith("."):
+            continue
+        child_logical = f"/{name}" if logical == "/" else f"{logical}/{name}"
+        if logical == "/" and child_logical in VPS_FS_BLOCKED_PREFIXES:
+            continue
+        child_real = real_dir / name
+        is_link = child_real.is_symlink()
+        link_target = ""
+        if is_link:
+            try:
+                link_target = os.readlink(str(child_real))
+            except OSError:
+                link_target = ""
+        try:
+            lst = os.lstat(str(child_real))
+        except OSError:
+            continue
+        is_dir = stat.S_ISDIR(lst.st_mode)
+        if is_link:
+            try:
+                rst = os.stat(str(child_real))
+                is_dir = stat.S_ISDIR(rst.st_mode)
+                size = 0 if is_dir else rst.st_size
+            except OSError:
+                size = 0
+        else:
+            size = 0 if is_dir else lst.st_size
+        owner, group = _vps_owner_names(lst)
+        dot = name.rfind(".")
+        ext = "" if (is_dir or dot <= 0) else name[dot + 1 :].lower()
+        item = {
+            "name": name,
+            "path": child_logical,
+            "is_dir": is_dir,
+            "is_link": is_link,
+            "link_target": link_target,
+            "ext": ext,
+            "size": size,
+            "mtime": lst.st_mtime,
+            "mode": f"{stat.S_IMODE(lst.st_mode):04o}",
+            "owner": owner,
+            "group": group,
+            "protected": _vps_is_secret(child_logical) or child_logical in VPS_FS_PROTECTED_DIRS,
+        }
+        raw_items.append((0 if is_dir else 1, name.lower(), item))
+    raw_items.sort(key=lambda x: (x[0], x[1]))
+    if len(raw_items) > MAX_VPS_LIST_ENTRIES:
+        truncated = True
+        raw_items = raw_items[:MAX_VPS_LIST_ENTRIES]
+    entries = [x[2] for x in raw_items]
+    parent = "" if logical == "/" else (logical.rsplit("/", 1)[0] or "/")
+    return {
+        "cwd": logical,
+        "parent": parent,
+        "entries": entries,
+        "total": len(entries),
+        "truncated": truncated,
+        "quick_roots": _vps_quick_roots(),
+    }
+
+
+def vps_fs_read(raw_path: str) -> dict[str, Any]:
+    logical, target = _vps_resolve_path(raw_path, allow_root=False, follow_links=True)
+    if not target.exists():
+        raise FileNotFoundError("Файл не найден")
+    if target.is_dir():
+        raise IsADirectoryError("Это каталог, а не файл")
+    st = target.stat()
+    size = st.st_size
+    mode_s = f"{stat.S_IMODE(st.st_mode):04o}"
+    if size > MAX_VPS_EDIT_BYTES:
+        return {"path": logical, "is_binary": True, "too_large": True, "size": size, "mode": mode_s, "content": ""}
+    raw = target.read_bytes()
+    if b"\x00" in raw[:8192]:
+        return {"path": logical, "is_binary": True, "too_large": False, "size": size, "mode": mode_s, "content": ""}
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw.decode("utf-8", errors="replace")
+        if text.count("\ufffd") > max(4, len(text) // 10):
+            return {"path": logical, "is_binary": True, "too_large": False, "size": size, "mode": mode_s, "content": ""}
+    return {"path": logical, "is_binary": False, "too_large": False, "size": size, "mode": mode_s, "content": text}
+
+
+def vps_fs_write(raw_path: str, content: str) -> dict[str, Any]:
+    logical, target = _vps_resolve_path(raw_path, allow_root=False, follow_links=True)
+    raw = content.encode("utf-8")
+    if len(raw) > MAX_VPS_EDIT_BYTES:
+        raise ValueError("Файл слишком большой (макс. 512 КБ)")
+    if target.exists() and target.is_dir():
+        raise IsADirectoryError("Нельзя перезаписать каталог как файл")
+    _vps_atomic_write(target, raw, new_mode=0o644)
+    return {"path": logical, "size": len(raw)}
+
+
+def vps_fs_mkdir(raw_path: str) -> dict[str, Any]:
+    logical, target = _vps_resolve_path(raw_path, allow_root=False, follow_links=True)
+    target.mkdir(parents=True, exist_ok=True)
+    return {"path": logical}
+
+
+def vps_fs_rename(old_raw: str, new_raw: str) -> dict[str, Any]:
+    old_logical, src = _vps_resolve_path(old_raw, allow_root=False, follow_links=False)
+    new_logical, dst = _vps_resolve_path(new_raw, allow_root=False, follow_links=False)
+    if old_logical in VPS_FS_PROTECTED_DIRS:
+        raise PermissionError("Системный каталог защищён от переименования")
+    if not src.exists() and not src.is_symlink():
+        raise FileNotFoundError("Исходный объект не найден")
+    if dst.exists() or dst.is_symlink():
+        raise ValueError("Объект с таким именем уже существует")
+    if new_logical.startswith(old_logical + "/"):
+        raise ValueError("Нельзя переместить каталог внутрь самого себя")
+    # Ensure destination parent resolves safely
+    _vps_check_resolved(dst.parent, allow_secret=False)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(dst))
+    return {"path": new_logical}
+
+
+def vps_fs_delete(raw_path: str) -> dict[str, Any]:
+    logical, target = _vps_resolve_path(raw_path, allow_root=False, follow_links=False)
+    if logical in VPS_FS_PROTECTED_DIRS:
+        raise PermissionError("Системный каталог защищён от удаления")
+    if not target.exists() and not target.is_symlink():
+        raise FileNotFoundError("Файл или каталог не найден")
+    if target.is_symlink() or target.is_file():
+        target.unlink()
+    elif target.is_dir():
+        shutil.rmtree(str(target))
+    else:
+        target.unlink()
+    return {"path": logical}
+
+
+def vps_fs_chmod(raw_path: str, mode_str: str) -> dict[str, Any]:
+    ms = (mode_str or "").strip()
+    if not CHMOD_RE.match(ms):
+        raise ValueError("Укажите права в восьмеричном виде (например 0644 или 0755)")
+    logical, target = _vps_resolve_path(raw_path, allow_root=False, follow_links=False)
+    if target.is_symlink():
+        raise ValueError("Нельзя менять права символической ссылки")
+    if not target.exists():
+        raise FileNotFoundError("Файл или каталог не найден")
+    mode_val = int(ms, 8)
+    os.chmod(str(target), mode_val)
+    return {"path": logical, "mode": f"{mode_val:04o}"}
+
+
+def vps_fs_upload(raw_path: str, data_b64: str) -> dict[str, Any]:
+    logical, target = _vps_resolve_path(raw_path, allow_root=False, follow_links=True)
+    try:
+        raw = base64.b64decode(data_b64.encode("ascii"), validate=True)
+    except Exception:
+        raise ValueError("Некорректные данные файла")
+    if len(raw) > MAX_VPS_UPLOAD_BYTES:
+        raise ValueError("Файл превышает лимит загрузки (12 МБ)")
+    if target.exists() and target.is_dir():
+        raise IsADirectoryError("Путь указывает на каталог")
+    _vps_atomic_write(target, raw, new_mode=0o644)
+    return {"path": logical, "size": len(raw)}
+
+
+def vps_fs_download(raw_path: str) -> dict[str, Any]:
+    logical, target = _vps_resolve_path(raw_path, allow_root=False, follow_links=True)
+    if not target.exists() or not target.is_file():
+        raise FileNotFoundError("Файл не найден")
+    size = target.stat().st_size
+    if size > MAX_VPS_UPLOAD_BYTES:
+        raise ValueError("Файл превышает лимит скачивания (12 МБ)")
+    raw = target.read_bytes()
+    return {
+        "name": target.name,
+        "path": logical,
+        "size": len(raw),
+        "data_b64": base64.b64encode(raw).decode("ascii"),
+    }
 
 
 def serve() -> None:
@@ -306,8 +698,23 @@ def serve() -> None:
     while True:
         conn, _ = srv.accept()
         try:
-            conn.settimeout(5.0)
-            data = conn.recv(65536).split(b"\n", 1)[0]
+            conn.settimeout(30.0)
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                buf = conn.recv(65536)
+                if not buf:
+                    break
+                nl = buf.find(b"\n")
+                if nl != -1:
+                    chunks.append(buf[:nl])
+                    total += nl
+                    break
+                chunks.append(buf)
+                total += len(buf)
+                if total > MAX_HELPER_REQUEST_BYTES:
+                    raise ValueError("Request too large")
+            data = b"".join(chunks)
             req = json.loads(data.decode("utf-8"))
             resp = dispatch(str(req.get("op", "")), dict(req.get("params") or {}))
         except Exception as err:

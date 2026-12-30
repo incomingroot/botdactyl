@@ -20,7 +20,7 @@ def helper_available() -> bool:
     return HELPER_SOCKET.exists()
 
 
-def helper_call(op: str, params: dict[str, Any] | None = None, timeout: float = 20.0) -> dict[str, Any]:
+def helper_call(op: str, params: dict[str, Any] | None = None, timeout: float = 30.0) -> dict[str, Any]:
     if not HELPER_SOCKET.exists():
         raise HelperUnavailable("Privileged helper socket is not available")
     if not hasattr(socket, "AF_UNIX"):
